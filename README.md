@@ -74,3 +74,13 @@ cargo test
 ```
 
 The tests run Cody against a fake API.
+
+## Formal model
+
+`spec/` holds a TLA+ model of Cody's loop, API retries, persistent Python worker, context compaction and ATIF trajectory.
+
+```sh
+TLA2TOOLS_JAR=/path/to/tla2tools.jar spec/check.sh
+```
+
+See `spec/README.md` for the checked invariants and liveness properties.
