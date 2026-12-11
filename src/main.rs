@@ -1,0 +1,416 @@
+//! Cody: a minimal coding-agent harness. One loop, one tool (`code`, persistent Python).
+
+mod api;
+mod python;
+
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const SYSTEM_PROMPT: &str = "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.
+
+Tool: code.
+
+After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.";
+
+const BETAS: &[&str] = &["thinking-binding-controls-2026-08-01", "server-side-fallback-2026-07-01"];
+const OUTPUT_LIMIT: usize = 50_000;
+const OUTPUT_KEEP: usize = 20_000;
+
+struct Args {
+    task: String,
+    model: String,
+    effort: String,
+    max_tokens: u64,
+    max_turns: Option<u64>,
+    code_timeout: u64,
+    state_dir: PathBuf,
+    python: String,
+    fallbacks: bool,
+}
+
+const USAGE: &str = "usage: cody [options] <task> | cody [options] --task-file <path>
+
+options:
+  --model <id>          model (default claude-opus-5-5)
+  --effort <level>      low|medium|high|xhigh|max (default high)
+  --max-tokens <n>      max output tokens per turn (default 32000)
+  --max-turns <n>       stop after n turns (default: no limit)
+  --code-timeout <s>    per-call timeout for the code tool (default 1800)
+  --state-dir <dir>     where context.json, trajectory.jsonl and summary.json go (default .cody)
+  --python <bin>        Python interpreter (default python3)
+  --no-fallbacks        don't send server-side refusal fallbacks
+
+env: ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, optional ANTHROPIC_BASE_URL";
+
+fn parse_args() -> Result<Args, String> {
+    let mut a = Args {
+        task: String::new(),
+        model: "claude-opus-5-5".into(),
+        effort: "high".into(),
+        max_tokens: 32_000,
+        max_turns: None,
+        code_timeout: 1800,
+        state_dir: PathBuf::from(".cody"),
+        python: "python3".into(),
+        fallbacks: true,
+    };
+    let mut it = std::env::args().skip(1);
+    let mut task_parts = Vec::new();
+    while let Some(arg) = it.next() {
+        let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
+        match arg.as_str() {
+            "-h" | "--help" => return Err(String::new()),
+            "--model" => a.model = val(&arg)?,
+            "--effort" => a.effort = val(&arg)?,
+            "--max-tokens" => a.max_tokens = val(&arg)?.parse().map_err(|e| format!("--max-tokens: {e}"))?,
+            "--max-turns" => a.max_turns = Some(val(&arg)?.parse().map_err(|e| format!("--max-turns: {e}"))?),
+            "--code-timeout" => a.code_timeout = val(&arg)?.parse().map_err(|e| format!("--code-timeout: {e}"))?,
+            "--state-dir" => a.state_dir = val(&arg)?.into(),
+            "--python" => a.python = val(&arg)?,
+            "--task-file" => {
+                let p = val(&arg)?;
+                a.task = std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?;
+            }
+            "--no-fallbacks" => a.fallbacks = false,
+            s if s.starts_with("--") => return Err(format!("unknown option {s}")),
+            _ => task_parts.push(arg),
+        }
+    }
+    if !task_parts.is_empty() {
+        a.task = task_parts.join(" ");
+    }
+    if a.task.trim().is_empty() {
+        return Err("no task given".into());
+    }
+    Ok(a)
+}
+
+/// $ per million tokens: (input, output, cache write, cache read).
+fn pricing(model: &str) -> Option<(f64, f64, f64, f64)> {
+    Some(match model {
+        "claude-opus-5-5" => (4.0, 20.0, 5.0, 0.20),
+        "claude-sonnet-5-5" => (2.0, 10.0, 2.5, 0.10),
+        "claude-haiku-5-5" => (0.10, 0.50, 0.125, 0.01),
+        "claude-fable-5-2" => (8.0, 40.0, 10.0, 0.20),
+        _ => return None,
+    })
+}
+
+#[derive(Default)]
+struct Totals {
+    input: u64,
+    output: u64,
+    cache_write: u64,
+    cache_read: u64,
+    cost: f64,
+    context: u64,
+}
+
+impl Totals {
+    fn add(&mut self, usage: &Value, price: Option<(f64, f64, f64, f64)>) {
+        let n = |k: &str| usage[k].as_u64().unwrap_or(0);
+        let (i, o, w, r) = (n("input_tokens"), n("output_tokens"), n("cache_creation_input_tokens"), n("cache_read_input_tokens"));
+        self.input += i;
+        self.output += o;
+        self.cache_write += w;
+        self.cache_read += r;
+        self.context = i + w + r + o;
+        if let Some((pi, po, pw, pr)) = price {
+            self.cost += (i as f64 * pi + o as f64 * po + w as f64 * pw + r as f64 * pr) / 1e6;
+        }
+    }
+}
+
+fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn elapsed(d: Duration) -> String {
+    let s = d.as_secs();
+    if s >= 3600 {
+        format!("{}h{:02}m{:02}s", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}m{:02}s", s / 60, s % 60)
+    }
+}
+
+fn status_line(turn: u64, t: &Totals, priced: bool, start: Instant) -> String {
+    let cost = if priced { format!("${:.3}", t.cost) } else { "$?".into() };
+    format!(
+        "[turn {turn} | context {} tokens | tokens so far: {} in ({} cache read, {} cache write), {} out | cost {cost} | elapsed {}]",
+        thousands(t.context),
+        thousands(t.input + t.cache_read + t.cache_write),
+        thousands(t.cache_read),
+        thousands(t.cache_write),
+        thousands(t.output),
+        elapsed(start.elapsed()),
+    )
+}
+
+fn tool_def(timeout: u64) -> Value {
+    json!({
+        "name": "code",
+        "description": format!(
+"Run Python 3 code in a persistent interpreter: variables, imports and the working directory carry over between calls. \
+Everything written to stdout/stderr, including by subprocesses, is returned; if the last statement is an expression, its repr is printed. \
+Use it for everything: shell commands (via subprocess), reading and writing files, and managing your own context.
+
+Context: the variable `context_path` names a JSON file holding the conversation's messages array exactly as the API receives it, \
+up to but not including your current turn. Overwrite that file with a new array to replace what you will see from the next turn on, \
+for example to summarize old turns and free context. The array must start and end with a user message, and every tool_use must keep its tool_result. \
+Your current turn and the results of this call are appended after it.
+
+Each call times out after {timeout}s; on timeout the interpreter is restarted and its state is lost. \
+Output longer than {OUTPUT_LIMIT} characters is cut to its head and tail, and the full text is saved to a file whose path is given."),
+        "input_schema": {
+            "type": "object",
+            "properties": {"code": {"type": "string", "description": "Python source to execute."}},
+            "required": ["code"],
+            "additionalProperties": false
+        },
+        "strict": true
+    })
+}
+
+/// Check a model-edited history before adopting it.
+fn validate_history(v: &Value) -> Result<Vec<Value>, String> {
+    let msgs = v.as_array().ok_or("not a JSON array")?;
+    if msgs.is_empty() {
+        return Err("empty array".into());
+    }
+    let mut pending: Vec<String> = Vec::new();
+    for (i, m) in msgs.iter().enumerate() {
+        let role = m["role"].as_str().ok_or(format!("message {i} has no role"))?;
+        if role != "user" && role != "assistant" {
+            return Err(format!("message {i} has role {role:?}"));
+        }
+        if m.get("content").is_none() {
+            return Err(format!("message {i} has no content"));
+        }
+        let blocks = m["content"].as_array().cloned().unwrap_or_default();
+        if role == "user" {
+            for b in &blocks {
+                if b["type"] == "tool_result" {
+                    let id = b["tool_use_id"].as_str().unwrap_or("");
+                    pending.retain(|p| p != id);
+                }
+            }
+            if !pending.is_empty() {
+                return Err(format!("message {i}: tool_use {} has no tool_result", pending.join(", ")));
+            }
+        } else {
+            if !pending.is_empty() {
+                return Err(format!("message {i}: tool_use {} has no tool_result", pending.join(", ")));
+            }
+            pending = blocks
+                .iter()
+                .filter(|b| b["type"] == "tool_use")
+                .filter_map(|b| b["id"].as_str().map(String::from))
+                .collect();
+        }
+    }
+    if msgs[0]["role"] != "user" || msgs[msgs.len() - 1]["role"] != "user" {
+        return Err("must start and end with a user message".into());
+    }
+    Ok(msgs.clone())
+}
+
+fn clip_output(out: String, state_dir: &Path, name: &str) -> String {
+    if out.chars().count() <= OUTPUT_LIMIT {
+        return out;
+    }
+    let path = state_dir.join("outputs").join(name);
+    let _ = std::fs::create_dir_all(path.parent().unwrap());
+    let saved = std::fs::write(&path, &out).is_ok();
+    let chars: Vec<char> = out.chars().collect();
+    let head: String = chars[..OUTPUT_KEEP].iter().collect();
+    let tail: String = chars[chars.len() - OUTPUT_KEEP..].iter().collect();
+    let note = if saved { format!("full output saved to {}", path.display()) } else { "full output could not be saved".into() };
+    format!("{head}\n\n[... {} characters cut; {note} ...]\n\n{tail}", chars.len() - 2 * OUTPUT_KEEP)
+}
+
+fn append_jsonl(path: &Path, v: &Value) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{v}");
+    }
+}
+
+fn main() {
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("cody: {e}\n");
+            }
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    std::process::exit(run(args));
+}
+
+fn run(args: Args) -> i32 {
+    let start = Instant::now();
+    if let Err(e) = std::fs::create_dir_all(&args.state_dir) {
+        eprintln!("cody: {}: {e}", args.state_dir.display());
+        return 1;
+    }
+    let state_dir = std::fs::canonicalize(&args.state_dir).unwrap_or(args.state_dir.clone());
+    let context_path = state_dir.join("context.json");
+    let trajectory = state_dir.join("trajectory.jsonl");
+    let betas: Vec<&str> = BETAS.iter().copied().filter(|b| args.fallbacks || !b.starts_with("server-side-fallback")).collect();
+    let client = match api::Client::from_env(&betas) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("cody: {e}");
+            return 1;
+        }
+    };
+    let mut py = match python::Python::new(args.python.clone(), &state_dir, context_path.clone(), Duration::from_secs(args.code_timeout)) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("cody: {e}");
+            return 1;
+        }
+    };
+    let price = pricing(&args.model);
+    let tools = json!([tool_def(args.code_timeout)]);
+    let mut totals = Totals::default();
+    let mut messages: Vec<Value> = vec![json!({"role": "user", "content": [{"type": "text", "text": args.task}]})];
+    append_jsonl(&trajectory, &json!({"type": "task", "task": args.task, "model": args.model, "effort": args.effort}));
+
+    let finish = |reason: &str, turn: u64, totals: &Totals, final_text: &str| {
+        let summary = json!({
+            "exit_reason": reason,
+            "turns": turn,
+            "input_tokens": totals.input,
+            "cache_read_input_tokens": totals.cache_read,
+            "cache_creation_input_tokens": totals.cache_write,
+            "output_tokens": totals.output,
+            "cost_usd": if price.is_some() { json!(totals.cost) } else { Value::Null },
+            "elapsed_secs": start.elapsed().as_secs_f64(),
+            "final_message": final_text,
+        });
+        let _ = std::fs::write(state_dir.join("summary.json"), serde_json::to_string_pretty(&summary).unwrap());
+        eprintln!("[cody] {reason}: {}", status_line(turn, totals, price.is_some(), start));
+    };
+
+    let mut turn = 0u64;
+    loop {
+        if args.max_turns.is_some_and(|m| turn >= m) {
+            finish("max_turns", turn, &totals, "");
+            return 3;
+        }
+        turn += 1;
+        let mut body = json!({
+            "model": args.model,
+            "max_tokens": args.max_tokens,
+            "system": [{"type": "text", "text": SYSTEM_PROMPT}],
+            "tools": tools,
+            "messages": messages,
+            "thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}},
+            "output_config": {"effort": args.effort},
+            "cache_control": {"type": "ephemeral"},
+        });
+        if args.fallbacks {
+            body["fallbacks"] = json!("default");
+        }
+        let resp = match client.create(&body) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("cody: API error: {e}");
+                append_jsonl(&trajectory, &json!({"type": "error", "turn": turn, "error": e}));
+                finish("api_error", turn, &totals, "");
+                return 1;
+            }
+        };
+        totals.add(&resp["usage"], price);
+        append_jsonl(&trajectory, &json!({"type": "response", "turn": turn, "response": resp}));
+        let content = resp["content"].as_array().cloned().unwrap_or_default();
+        let stop = resp["stop_reason"].as_str().unwrap_or("");
+        let text: String = content.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
+        if !text.is_empty() {
+            eprintln!("[cody] turn {turn}: {text}");
+        }
+        let status = status_line(turn, &totals, price.is_some(), start);
+
+        if stop == "refusal" {
+            eprintln!("cody: model refused: {}", resp["stop_details"]);
+            finish("refusal", turn, &totals, &text);
+            return 1;
+        }
+        let calls: Vec<Value> = content.iter().filter(|b| b["type"] == "tool_use").cloned().collect();
+
+        if stop == "max_tokens" {
+            // A cut-off tool call can't be run; keep the rest and tell the model.
+            let mut kept: Vec<Value> = content.into_iter().filter(|b| b["type"] != "tool_use").collect();
+            if !kept.iter().any(|b| b["type"] == "text") {
+                kept.push(json!({"type": "text", "text": "[cut off]"}));
+            }
+            messages.push(json!({"role": "assistant", "content": kept}));
+            messages.push(json!({"role": "user", "content": [
+                {"type": "text", "text": format!("Your last reply hit max_tokens ({}) and was cut off; no tool call was run.", args.max_tokens)},
+                {"type": "text", "text": status},
+            ]}));
+            continue;
+        }
+        if calls.is_empty() {
+            println!("{text}");
+            finish("done", turn, &totals, &text);
+            return 0;
+        }
+
+        // Expose the history before this turn to Python so the model can rewrite (compact) it.
+        let snapshot = serde_json::to_string(&messages).unwrap();
+        let _ = std::fs::write(&context_path, &snapshot);
+
+        let mut results = Vec::new();
+        for (i, call) in calls.iter().enumerate() {
+            let id = call["id"].as_str().unwrap_or_default();
+            let (output, is_error) = match call["input"]["code"].as_str() {
+                Some(code) if call["name"] == "code" => {
+                    let o = py.run(code);
+                    (o.output, o.is_error)
+                }
+                Some(_) => (format!("unknown tool {}; the only tool is code", call["name"]), true),
+                None => ("missing string field `code`".to_string(), true),
+            };
+            let output = clip_output(output, &state_dir, &format!("turn{turn}-{i}.txt"));
+            let output = if output.is_empty() { "(no output)".to_string() } else { output };
+            results.push(json!({"type": "tool_result", "tool_use_id": id, "content": output, "is_error": is_error}));
+        }
+
+        let mut notes = Vec::new();
+        match std::fs::read_to_string(&context_path) {
+            Ok(after) if after != snapshot => match serde_json::from_str::<Value>(&after).map_err(|e| e.to_string()).and_then(|v| validate_history(&v)) {
+                Ok(new_history) => {
+                    append_jsonl(&trajectory, &json!({"type": "context_replaced", "turn": turn, "messages_before": messages.len(), "messages_after": new_history.len()}));
+                    messages = new_history;
+                    notes.push(format!("[context replaced from {}]", context_path.display()));
+                }
+                Err(e) => notes.push(format!("[context file rejected, history unchanged: {e}]")),
+            },
+            Ok(_) => {}
+            Err(e) => notes.push(format!("[context file unreadable, history unchanged: {e}]")),
+        }
+
+        append_jsonl(&trajectory, &json!({"type": "tool_results", "turn": turn, "results": results}));
+        messages.push(json!({"role": "assistant", "content": content}));
+        let mut user_content = results;
+        for n in notes {
+            user_content.push(json!({"type": "text", "text": n}));
+        }
+        user_content.push(json!({"type": "text", "text": status}));
+        messages.push(json!({"role": "user", "content": user_content}));
+    }
+}
