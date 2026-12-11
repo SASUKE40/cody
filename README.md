@@ -36,6 +36,22 @@ ATTEMPTS=10 eval/run.sh --ak effort=xhigh    # extra args go to `harbor run`
 
 To run on [Runta](https://runta.com/docs/integrations/harbor) instead of local Docker: `uv tool install "harbor[runta]"`, set `RUNTA_TOKEN`, and pass `-e runta --override-storage-mb 32768` (Runta needs at least 32 GiB of disk).
 
+## Comparing with other agents
+
+`eval/compare/fix-git-opus-5-5.yaml` is one Harbor job. It runs Cody, claude-code, pi, opencode-v2, openhands-sdk and grok-build on fix-git. All agents use Claude Opus 5.5.
+
+```sh
+export RUNTA_TOKEN=... ANTHROPIC_API_KEY=...
+eval/compare/run.sh
+```
+
+Notes:
+
+- grok-build needs the `anthropic-version` header for the Anthropic API. The config adds it.
+- Use openhands-sdk, not openhands. The openhands agent sends `temperature`, and Opus 5.5 rejects it.
+- codex cannot use Claude. It needs `OPENAI_API_KEY`.
+- `eval/compare/dsh_harbor.py` runs DeepSeek Harness. It cannot use Claude. It needs `DEEPSEEK_API_KEY`. Use `--agent-import-path dsh_harbor:DeepSeekHarnessAgent -m deepseek/deepseek-v4-pro`. The adapter stops the upload of session logs to DeepSeek.
+
 ## Tests
 
 `cargo test` runs the loop end to end against a scripted fake API: tool calls, persistent state, subprocess capture, model-driven compaction, timeouts and restarts.
