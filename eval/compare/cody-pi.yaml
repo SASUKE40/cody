@@ -1,0 +1,23 @@
+# 30 tasks x 3 samples x 2 agents = 180 paid trials. See docs/reference.md.
+schema_version: 2
+job_name: cody-pi
+jobs_dir: jobs
+n_samples: 3
+n_concurrent_trials: 4
+agent_timeout_multiplier: 1
+agent_setup_timeout_multiplier: 4
+environment:
+  type: runta
+  override_storage_mb: 32768
+datasets:
+  - name: terminal-bench/terminal-bench-2-1
+    n_tasks: 30
+agents:
+  - import_path: cody_harbor:Cody
+    model_name: anthropic/claude-opus-5-5
+    kwargs:
+      effort: high
+  - name: pi
+    model_name: anthropic/claude-opus-5-5
+    kwargs:
+      reasoning_effort: high

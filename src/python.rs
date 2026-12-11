@@ -1,7 +1,7 @@
 //! The `code` tool: a persistent Python process that runs whatever the model sends.
 
+use crate::execution::{Execution, Mode};
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
@@ -10,9 +10,7 @@ use std::time::Duration;
 const RUNNER: &str = include_str!("runner.py");
 
 pub struct Python {
-    python: String,
-    runner_path: PathBuf,
-    context_path: PathBuf,
+    execution: Execution,
     timeout: Duration,
     proc: Option<Proc>,
 }
@@ -29,21 +27,22 @@ pub struct Outcome {
 }
 
 impl Python {
-    pub fn new(python: String, state_dir: &Path, context_path: PathBuf, timeout: Duration) -> std::io::Result<Self> {
-        let runner_path = state_dir.join("runner.py");
-        std::fs::write(&runner_path, RUNNER)?;
-        Ok(Self { python, runner_path, context_path, timeout, proc: None })
+    pub fn new(execution: Execution, timeout: Duration) -> Self {
+        Self { execution, timeout, proc: None }
     }
 
     fn spawn(&self) -> std::io::Result<Proc> {
         use std::os::unix::process::CommandExt;
-        let mut cmd = Command::new(&self.python);
-        crate::provider::remove_keys(&mut cmd);
+        let mut cmd = self.execution.command()?;
+        let context = if self.execution.mode == Mode::Host {
+            self.execution.state.join("context.json")
+        } else {
+            "/tmp/context.json".into()
+        };
         let mut child = cmd
             .process_group(0)
-            .arg("-u")
-            .arg(&self.runner_path)
-            .env("CODY_CONTEXT", &self.context_path)
+            .args(["-I", "-u", "-c", RUNNER])
+            .env("CODY_CONTEXT", context)
             .env("PYTHONUNBUFFERED", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -66,7 +65,7 @@ impl Python {
     fn kill(&mut self) {
         if let Some(mut p) = self.proc.take() {
             // Kill the whole process group so subprocesses started by user code die too.
-            let _ = Command::new("kill").arg("-9").arg(format!("-{}", p.child.id())).status();
+            let _ = Command::new("kill").args(["-9", "--"]).arg(format!("-{}", p.child.id())).status();
             let _ = p.child.kill();
             let _ = p.child.wait();
         }
@@ -76,14 +75,42 @@ impl Python {
         if self.proc.is_none() {
             match self.spawn() {
                 Ok(p) => self.proc = Some(p),
-                Err(e) => return Outcome { output: format!("failed to start {}: {e}", self.python), is_error: true },
+                Err(e) => return Outcome { output: format!("failed to start {}: {e}", self.execution.python), is_error: true },
+            }
+            if !self.execution.extensions.is_empty() {
+                let init = self.request(serde_json::json!({"init":self.execution.extensions}));
+                if init.is_error {
+                    self.kill();
+                    return init;
+                }
             }
         }
+        self.request(serde_json::json!({ "code": code }))
+    }
+
+    // Verification never shares mutable globals, cwd or extensions with model code.
+    pub fn verify(&self, command: &str) -> Outcome {
+        let mut worker = Python::new(
+            Execution {
+                mode: self.execution.mode,
+                python: self.execution.python.clone(),
+                state: self.execution.state.clone(),
+                extensions: vec![],
+            },
+            self.timeout,
+        );
+        worker.run(&format!("shell({})", serde_json::json!(command)))
+    }
+
+    fn request(&mut self, body: serde_json::Value) -> Outcome {
         let p = self.proc.as_mut().unwrap();
-        let req = serde_json::json!({ "code": code }).to_string();
+        let req = body.to_string();
         if writeln!(p.stdin, "{req}").and_then(|_| p.stdin.flush()).is_err() {
             self.kill();
-            return Outcome { output: "Python process died; it will be restarted on the next call (state lost).".into(), is_error: true };
+            return Outcome {
+                output: "Python process died; it will be restarted on the next call (state lost).".into(),
+                is_error: true,
+            };
         }
         match p.lines.recv_timeout(self.timeout) {
             Ok(line) => match serde_json::from_str::<serde_json::Value>(&line) {
@@ -105,7 +132,10 @@ impl Python {
             }
             Err(RecvTimeoutError::Disconnected) => {
                 self.kill();
-                Outcome { output: "Python process exited; it will be restarted on the next call (state lost).".into(), is_error: true }
+                Outcome {
+                    output: "Python process exited; it will be restarted on the next call (state lost).".into(),
+                    is_error: true,
+                }
             }
         }
     }

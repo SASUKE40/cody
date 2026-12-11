@@ -103,7 +103,7 @@ pub fn step_metrics(usage: &Value, cost: Option<f64>) -> Value {
     m
 }
 
-fn uuid4() -> String {
+pub fn uuid4() -> String {
     let mut b = [0u8; 16];
     let random = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b));
     if random.is_err() {

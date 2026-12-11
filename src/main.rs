@@ -3,14 +3,21 @@
 mod api;
 mod atif;
 mod chat;
+mod cli;
+mod context;
+mod execution;
 mod provider;
 mod python;
+mod session;
+mod stream;
+mod ui;
 
-use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use cli::{Args, USAGE, parse_args};
+use serde_json::{Value, json};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-const SYSTEM_PROMPT: &str = "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.
+const SYSTEM_PROMPT: &str = "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Follow the project instructions. Check your changes and report any remaining issues.
 
 Tool: code.
 
@@ -18,98 +25,6 @@ After each turn the framework appends one line with the turn number, the current
 
 const OUTPUT_LIMIT: usize = 50_000;
 const OUTPUT_KEEP: usize = 20_000;
-
-struct Args {
-    task: String,
-    provider: Option<String>,
-    model: Option<String>,
-    base_url: Option<String>,
-    effort: String,
-    max_tokens: Option<u64>,
-    max_turns: Option<u64>,
-    code_timeout: u64,
-    state_dir: PathBuf,
-    python: String,
-    fallbacks: bool,
-}
-
-const USAGE: &str = "usage: cody [options] <task> | cody [options] --task-file <path>
-
-options:
-  --providers           list providers, key names and default models
-  --provider <name>     select a provider (or set CODY_PROVIDER)
-  --model <id>          model ID or provider/model (or set CODY_MODEL)
-  --base-url <url>      custom Chat Completions API base including version (CODY_BASE_URL)
-  --effort <level>      Anthropic only, low|medium|high|xhigh|max (default high)
-  --max-tokens <n>      output limit per turn (Anthropic 32000, others use provider default)
-  --max-turns <n>       stop after n turns (default: no limit)
-  --code-timeout <s>    per-call timeout for the code tool (default 1800)
-  --state-dir <dir>     where context.json, trajectory.json (ATIF), trajectory.jsonl and summary.json go (default .cody)
-  --python <bin>        Python interpreter (default python3)
-  --no-fallbacks        disable Anthropic server-side refusal fallbacks
-
-examples:
-  cody --provider gemini 'explain this project'
-  cody --model ollama/qwen3 'run the tests'
-  cody --base-url http://localhost:4000/v1 --model my-model 'review my changes'";
-
-fn parse_args() -> Result<Args, String> {
-    let mut a = Args {
-        task: String::new(),
-        provider: None,
-        model: None,
-        base_url: None,
-        effort: "high".into(),
-        max_tokens: None,
-        max_turns: None,
-        code_timeout: 1800,
-        state_dir: PathBuf::from(".cody"),
-        python: "python3".into(),
-        fallbacks: true,
-    };
-    let mut it = std::env::args().skip(1);
-    let mut task_parts = Vec::new();
-    while let Some(arg) = it.next() {
-        let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
-        match arg.as_str() {
-            "-h" | "--help" => {
-                println!("{USAGE}");
-                std::process::exit(0);
-            }
-            "--providers" => {
-                provider::list();
-                std::process::exit(0);
-            }
-            "-V" | "--version" => {
-                println!("cody {}", env!("CARGO_PKG_VERSION"));
-                std::process::exit(0);
-            }
-            "--provider" => a.provider = Some(val(&arg)?),
-            "--model" => a.model = Some(val(&arg)?),
-            "--base-url" => a.base_url = Some(val(&arg)?),
-            "--effort" => a.effort = val(&arg)?,
-            "--max-tokens" => a.max_tokens = Some(val(&arg)?.parse().map_err(|e| format!("--max-tokens: {e}"))?),
-            "--max-turns" => a.max_turns = Some(val(&arg)?.parse().map_err(|e| format!("--max-turns: {e}"))?),
-            "--code-timeout" => a.code_timeout = val(&arg)?.parse().map_err(|e| format!("--code-timeout: {e}"))?,
-            "--state-dir" => a.state_dir = val(&arg)?.into(),
-            "--python" => a.python = val(&arg)?,
-            "--task-file" => {
-                let p = val(&arg)?;
-                a.task = std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?;
-            }
-            "--no-fallbacks" => a.fallbacks = false,
-            s if s.starts_with("--") => return Err(format!("unknown option {s}")),
-            _ => task_parts.push(arg),
-        }
-    }
-    if !task_parts.is_empty() {
-        a.task = task_parts.join(" ");
-    }
-    if a.task.trim().is_empty() {
-        return Err("no task given".into());
-    }
-    Ok(a)
-}
 
 /// $ per million tokens: (input, output, cache write, cache read).
 fn pricing(model: &str) -> Option<(f64, f64, f64, f64)> {
@@ -136,7 +51,8 @@ impl Totals {
     /// Add one call's usage; returns that call's cost when the model is priced.
     fn add(&mut self, usage: &Value, price: Option<(f64, f64, f64, f64)>) -> Option<f64> {
         let n = |k: &str| usage[k].as_u64().unwrap_or(0);
-        let (i, o, w, r) = (n("input_tokens"), n("output_tokens"), n("cache_creation_input_tokens"), n("cache_read_input_tokens"));
+        let (i, o, w, r) =
+            (n("input_tokens"), n("output_tokens"), n("cache_creation_input_tokens"), n("cache_read_input_tokens"));
         self.input += i;
         self.output += o;
         self.cache_write += w;
@@ -163,7 +79,7 @@ fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -173,11 +89,7 @@ fn thousands(n: u64) -> String {
 
 fn elapsed(d: Duration) -> String {
     let s = d.as_secs();
-    if s >= 3600 {
-        format!("{}h{:02}m{:02}s", s / 3600, s / 60 % 60, s % 60)
-    } else {
-        format!("{}m{:02}s", s / 60, s % 60)
-    }
+    if s >= 3600 { format!("{}h{:02}m{:02}s", s / 3600, s / 60 % 60, s % 60) } else { format!("{}m{:02}s", s / 60, s % 60) }
 }
 
 fn status_line(turn: u64, t: &Totals, priced: bool, start: Instant) -> String {
@@ -197,17 +109,17 @@ fn tool_def(timeout: u64) -> Value {
     json!({
         "name": "code",
         "description": format!(
-"Run Python 3 code in a persistent interpreter: variables, imports and the working directory carry over between calls. \
-Everything written to stdout/stderr, including by subprocesses, is returned; if the last statement is an expression, its repr is printed. \
-Use it for everything: shell commands (via subprocess), reading and writing files, and managing your own context.
+    "Run Python 3 code in a persistent interpreter: variables, imports and the working directory carry over between calls. \
+    Everything written to stdout/stderr, including by subprocesses, is returned; if the last statement is an expression, its repr is printed. \
+Helpers: read(path, start=1, end=None) returns lines, search(regex, path='.') returns matches, edit(path, old, new) replaces one exact match, shell(command, check=True, timeout=None) prints output and raises on failure. You can also use normal Python.
 
 Context: the variable `context_path` names a JSON file holding the conversation as user and assistant messages in Cody's content-block format, \
-up to but not including your current turn. Overwrite that file with a new array to replace what you will see from the next turn on, \
-for example to summarize old turns and free context. The array must start and end with a user message, and every tool_use must keep its tool_result. \
+    up to but not including your current turn. Overwrite that file with a new array to replace what you will see from the next turn on, \
+    for example to summarize old turns and free context. The array must start and end with a user message, and every tool_use must keep its tool_result. \
 Your current turn and the results of this call are appended after it.
 
 Each call times out after {timeout}s; on timeout the interpreter is restarted and its state is lost. \
-Output longer than {OUTPUT_LIMIT} characters is cut to its head and tail, and the full text is saved to a file whose path is given."),
+    Output longer than {OUTPUT_LIMIT} characters is cut to its head and tail, and the full text is saved to a file whose path is given."),
         "input_schema": {
             "type": "object",
             "properties": {"code": {"type": "string", "description": "Python source to execute."}},
@@ -248,11 +160,8 @@ fn validate_history(v: &Value) -> Result<Vec<Value>, String> {
             if !pending.is_empty() {
                 return Err(format!("message {i}: tool_use {} has no tool_result", pending.join(", ")));
             }
-            pending = blocks
-                .iter()
-                .filter(|b| b["type"] == "tool_use")
-                .filter_map(|b| b["id"].as_str().map(String::from))
-                .collect();
+            pending =
+                blocks.iter().filter(|b| b["type"] == "tool_use").filter_map(|b| b["id"].as_str().map(String::from)).collect();
         }
     }
     if msgs[0]["role"] != "user" || msgs[msgs.len() - 1]["role"] != "user" {
@@ -290,52 +199,88 @@ fn main() {
             std::process::exit(2);
         }
     };
-    std::process::exit(run(args));
+    let result = run(args).unwrap_or_else(|error| {
+        eprintln!("cody: {error}");
+        2
+    });
+    std::process::exit(result);
 }
 
-fn run(args: Args) -> i32 {
-    let start = Instant::now();
-    let provider = match provider::Provider::resolve(args.provider, args.model, args.base_url) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("cody: {e}");
-            return 2;
+fn run(args: Args) -> Result<i32, String> {
+    let mut ui = ui::Ui::new(args.interactive, args.rpc, args.ask, args.stream);
+    let result = agent(args, &mut ui);
+    if let Err(e) = &result {
+        ui.fail(e);
+    }
+    result
+}
+
+fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
+    if args.interactive && !args.rpc {
+        eprintln!("Cody  •  Type a task or steer during a run. /cancel stops at the next action. /exit quits.");
+    }
+    if args.task.is_empty() && (args.resume.is_none() || args.rpc) {
+        let Some(task) = ui.prompt() else {
+            return Ok(0);
+        };
+        args.task = task;
+    }
+    let mut system = context::instructions(!args.no_agents, &args.skills, &args.extensions)?;
+    if args.mode != execution::Mode::Host {
+        system.push_str("\nSandbox active. No network. The project is mounted at /work.");
+        if args.mode == execution::Mode::ReadOnly {
+            system.push_str(" Read-only. Report findings without attempting changes.");
         }
-    };
-    let client = api::Client::new(provider, args.fallbacks);
+    }
+    if args.verify.is_some() {
+        system.push_str("\nA separate verification command runs after your proposed final reply. Repair any check failures reported back to you.");
+    }
+    let extensions = args
+        .extensions
+        .iter()
+        .map(|p| std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (mut session, provider) = session::Session::open(&mut args)?;
+    let client = api::Client::new(provider, args.fallbacks, args.stream, args.rpc);
     let model = &client.provider.model;
     let anthropic = client.provider.anthropic();
     let effort = anthropic.then_some(args.effort.as_str());
-    if let Err(e) = std::fs::create_dir_all(&args.state_dir) {
-        eprintln!("cody: {}: {e}", args.state_dir.display());
-        return 1;
+    let price = if anthropic { pricing(model) } else { None };
+    if args.budget.is_some() && price.is_none() {
+        return Err("no known pricing for this model, use --token-budget".into());
     }
-    let state_dir = std::fs::canonicalize(&args.state_dir).unwrap_or(args.state_dir.clone());
+    let state_dir = std::fs::canonicalize(&args.state_dir).map_err(|e| e.to_string())?;
+    let _lock = session::lock(&state_dir)?;
     let context_path = state_dir.join("context.json");
     let trajectory = state_dir.join("trajectory.jsonl");
-    let mut py = match python::Python::new(args.python.clone(), &state_dir, context_path.clone(), Duration::from_secs(args.code_timeout)) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("cody: {e}");
-            return 1;
-        }
-    };
-    let price = if anthropic { pricing(model) } else { None };
+    std::fs::write(&context_path, serde_json::to_vec(&session.history).unwrap()).map_err(|e| e.to_string())?;
+    let execution = execution::Execution { mode: args.mode, python: args.python, state: state_dir.clone(), extensions };
+    execution.check()?;
+    let mut py = python::Python::new(execution, Duration::from_secs(args.code_timeout));
     let tools = json!([tool_def(args.code_timeout)]);
+    let start = Instant::now();
     let mut totals = Totals::default();
-    let mut messages: Vec<Value> = vec![json!({"role": "user", "content": [{"type": "text", "text": args.task}]})];
-    append_jsonl(&trajectory, &json!({"type": "task", "task": args.task, "provider": client.provider.name, "model": model, "effort": effort}));
+    let id = session.id.clone();
+    if args.task.is_empty() {
+        args.task = session.task.clone();
+    }
+    eprintln!("[cody] session {id}  {}/{model}  {}", client.provider.name, args.mode.name());
+    append_jsonl(
+        &trajectory,
+        &json!({"type": "task", "session_id":id, "resumed":session.resumed, "task": args.task, "provider": client.provider.name, "model": model, "effort": effort}),
+    );
     let priced = price.is_some();
     let mut atif = atif::Trajectory::new(state_dir.join("trajectory.json"), model, effort, &tools);
-    atif.push("system", json!({"message": SYSTEM_PROMPT}));
+    atif.push("system", json!({"message": system}));
     atif.push("user", json!({"message": args.task}));
     atif.save();
 
-    let finish = |atif: &mut atif::Trajectory, reason: &str, turn: u64, totals: &Totals, final_text: &str| {
+    let finish = |ui: &mut ui::Ui, atif: &mut atif::Trajectory, reason: &str, turn: u64, totals: &Totals, final_text: &str| {
         let elapsed_secs = start.elapsed().as_secs_f64();
         atif.set_totals(&totals.atif(priced), json!({"turns": turn, "exit_reason": reason, "elapsed_secs": elapsed_secs}));
         atif.save();
         let summary = json!({
+            "session_id": id,
             "exit_reason": reason,
             "turns": turn,
             "input_tokens": totals.input,
@@ -347,32 +292,82 @@ fn run(args: Args) -> i32 {
             "final_message": final_text,
         });
         let _ = std::fs::write(state_dir.join("summary.json"), serde_json::to_string_pretty(&summary).unwrap());
+        ui.finish(reason, final_text, &summary);
         eprintln!("[cody] {reason}: {}", status_line(turn, totals, price.is_some(), start));
     };
 
     let mut turn = 0u64;
+    let mut verification_failed = false;
+    let mut recoveries = 0;
+    let mut truncations = 0;
+    let threshold = args.context_tokens * 3;
+    let mut actions = Vec::new();
     loop {
+        if context::compact(&mut session.history, &session.task, threshold, false) {
+            append_jsonl(&trajectory, &json!({"type":"auto_compact","turn":turn}));
+        }
+        session.save().map_err(|e| format!("checkpoint: {e}"))?;
         if args.max_turns.is_some_and(|m| turn >= m) {
-            finish(&mut atif, "max_turns", turn, &totals, "");
-            return 3;
+            finish(ui, &mut atif, "max_turns", turn, &totals, "");
+            return Ok(3);
         }
         turn += 1;
-        let resp = match client.create(SYSTEM_PROMPT, &messages, &tools, args.max_tokens, effort) {
+        let resp = match client.create(&system, &session.history, &tools, args.max_tokens, effort) {
             Ok(r) => r,
             Err(e) => {
+                let error = e.to_lowercase();
+                let overflow = [
+                    "context_length_exceeded",
+                    "context window",
+                    "prompt is too long",
+                    "maximum context length",
+                    "too many input tokens",
+                ]
+                .iter()
+                .any(|s| error.contains(s));
+                let malformed =
+                    e.starts_with("invalid tool arguments") || e.starts_with("bad JSON") || e.starts_with("incomplete stream");
+                // An invalid response may still have been billed. Without usage
+                // data, never automatically spend more under a configured budget.
+                let retry_invalid = malformed && args.tokens.is_none() && args.budget.is_none();
+                if recoveries == 0
+                    && ((overflow && context::compact(&mut session.history, &session.task, threshold, true)) || retry_invalid)
+                {
+                    recoveries += 1;
+                    if malformed {
+                        context::note(
+                            &mut session.history,
+                            "The last response was malformed or incomplete. No calls ran. Retry with complete JSON tool arguments.",
+                        );
+                    }
+                    append_jsonl(
+                        &trajectory,
+                        &json!({"type":"retry","turn":turn,"reason":if overflow{"overflow"}else{"malformed"}}),
+                    );
+                    eprintln!("[cody] retrying after {}", if overflow { "context reduction" } else { "invalid response" });
+                    continue;
+                }
                 eprintln!("cody: API error: {e}");
                 append_jsonl(&trajectory, &json!({"type": "error", "turn": turn, "error": e}));
                 atif.push("system", json!({"message": format!("API error: {e}")}));
-                finish(&mut atif, "api_error", turn, &totals, "");
-                return 1;
+                finish(ui, &mut atif, "api_error", turn, &totals, "");
+                return Ok(1);
             }
         };
+        recoveries = 0;
         let call_cost = totals.add(&resp["usage"], price);
         append_jsonl(&trajectory, &json!({"type": "response", "turn": turn, "response": resp}));
         let content = resp["content"].as_array().cloned().unwrap_or_default();
         let stop = resp["stop_reason"].as_str().unwrap_or("");
-        let text: String = content.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
-        if !text.is_empty() {
+        let text: String =
+            content.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
+        if args.stream && !text.is_empty() && resp["streamed"] != true {
+            ui::delta(args.rpc, &text);
+            if !args.rpc {
+                eprintln!();
+            }
+        }
+        if !text.is_empty() && !args.stream && !args.rpc && content.iter().any(|b| b["type"] == "tool_use") {
             eprintln!("[cody] turn {turn}: {text}");
         }
         let status = status_line(turn, &totals, price.is_some(), start);
@@ -392,24 +387,42 @@ fn run(args: Args) -> i32 {
             "extra": {"turn": turn, "message_id": resp["id"], "stop_reason": stop},
         });
 
+        let total_tokens = totals.input + totals.output + totals.cache_read + totals.cache_write;
+        let missing = (args.tokens.is_some() || args.budget.is_some())
+            && (!resp["usage"]["input_tokens"].is_u64() || !resp["usage"]["output_tokens"].is_u64());
+        if missing
+            || args.budget.is_some_and(|limit| totals.cost >= limit)
+            || args.tokens.is_some_and(|limit| total_tokens >= limit)
+        {
+            atif.push("agent", step);
+            let reason = if missing { "missing_usage" } else { "budget_exhausted" };
+            finish(ui, &mut atif, reason, turn, &totals, &text);
+            return Ok(3);
+        }
         if stop == "refusal" {
             eprintln!("cody: model refused: {}", resp["stop_details"]);
             step["extra"]["stop_details"] = resp["stop_details"].clone();
             atif.push("agent", step);
-            finish(&mut atif, "refusal", turn, &totals, &text);
-            return 1;
+            finish(ui, &mut atif, "refusal", turn, &totals, &text);
+            return Ok(1);
         }
         let calls: Vec<Value> = content.iter().filter(|b| b["type"] == "tool_use").cloned().collect();
 
         if stop == "max_tokens" {
+            truncations += 1;
+            if truncations >= 3 {
+                atif.push("agent", step);
+                finish(ui, &mut atif, "repeated_truncation", turn, &totals, "");
+                return Ok(1);
+            }
             // A cut-off tool call can't be run; keep the rest and tell the model.
             let mut kept: Vec<Value> = content.into_iter().filter(|b| b["type"] != "tool_use").collect();
             if !kept.iter().any(|b| b["type"] == "text") {
                 kept.push(json!({"type": "text", "text": "[cut off]"}));
             }
             let note = "Your last reply hit the output token limit and was cut off; no tool call was run.";
-            messages.push(json!({"role": "assistant", "content": kept}));
-            messages.push(json!({"role": "user", "content": [
+            session.history.push(json!({"role": "assistant", "content": kept}));
+            session.history.push(json!({"role": "user", "content": [
                 {"type": "text", "text": note},
                 {"type": "text", "text": status},
             ]}));
@@ -419,21 +432,84 @@ fn run(args: Args) -> i32 {
             atif.save();
             continue;
         }
+        truncations = 0;
+        if let Ok(notes) = ui.poll() {
+            actions.extend(notes);
+        } else {
+            finish(ui, &mut atif, "cancelled", turn, &totals, "");
+            return Ok(130);
+        }
+        if !actions.is_empty() {
+            append_jsonl(&trajectory, &json!({"type":"steered","turn":turn,"notes":actions}));
+            for note in actions.drain(..) {
+                context::note(&mut session.history, &note);
+                atif.push("user", json!({"message":note}));
+            }
+            continue;
+        }
         if calls.is_empty() {
-            println!("{text}");
+            if text.trim().is_empty() || stop == "tool_use" {
+                finish(ui, &mut atif, "invalid_response", turn, &totals, "");
+                return Ok(1);
+            }
+            session.history.push(json!({"role":"assistant","content":content}));
+            if let Some(command) = &args.verify {
+                ui::event(args.rpc, "verify", json!({"turn":turn}));
+                let check = py.verify(command);
+                let output = clip_output(check.output, &state_dir, &format!("verify-{turn}.txt"));
+                append_jsonl(&trajectory, &json!({"type":"verification","turn":turn,"passed":!check.is_error,"output":output}));
+                step["extra"]["verified"] = json!(!check.is_error);
+                if check.is_error {
+                    eprintln!("[cody] verification failed: {output}");
+                    let note = format!("Verification failed. Correct the cause before finishing. Output:\n{output}");
+                    context::note(&mut session.history, &note);
+                    atif.push("agent", step);
+                    atif.push("user", json!({"message":note}));
+                    if verification_failed {
+                        session.save().map_err(|e| e.to_string())?;
+                        finish(ui, &mut atif, "verification_failed", turn, &totals, "");
+                        return Ok(4);
+                    }
+                    verification_failed = true;
+                    continue;
+                }
+            }
+            session.save().map_err(|e| e.to_string())?;
             atif.push("agent", step);
-            finish(&mut atif, "done", turn, &totals, &text);
-            return 0;
+            finish(ui, &mut atif, "done", turn, &totals, &text);
+            if args.max_turns.is_some_and(|m| turn >= m) {
+                return Ok(0);
+            }
+            let Some(next) = ui.prompt() else {
+                return Ok(0);
+            };
+            context::note(&mut session.history, &next);
+            atif.push("user", json!({"message":next}));
+            verification_failed = false;
+            continue;
         }
 
         // Expose the history before this turn to Python so the model can rewrite (compact) it.
-        let snapshot = serde_json::to_string(&messages).unwrap();
-        let _ = std::fs::write(&context_path, &snapshot);
+        let snapshot = serde_json::to_string(&session.history).unwrap();
+        std::fs::write(&context_path, &snapshot).map_err(|e| e.to_string())?;
 
+        // A killed process cannot know how far a command got. Mark the
+        // previous checkpoint as uncertain before executing side effects.
+        session.pending(&calls).map_err(|e| format!("checkpoint: {e}"))?;
         let mut results = Vec::new();
+        let mut cancelled = false;
         for (i, call) in calls.iter().enumerate() {
+            match ui.poll() {
+                Ok(notes) => actions.extend(notes),
+                Err(()) => cancelled = true,
+            }
+            ui::event(args.rpc, "tool", json!({"turn":turn,"name":call["name"],"id":call["id"]}));
             let id = call["id"].as_str().unwrap_or_default();
             let (output, is_error) = match call["input"]["code"].as_str() {
+                _ if cancelled || !actions.is_empty() => ("Skipped because the user changed direction.".into(), true),
+                Some(code) if call["name"] == "code" && args.ask && !ui.approve(code) => {
+                    ("Permission denied by user.".into(), true)
+                }
                 Some(code) if call["name"] == "code" => {
                     let o = py.run(code);
                     (o.output, o.is_error)
@@ -446,17 +522,30 @@ fn run(args: Args) -> i32 {
             results.push(json!({"type": "tool_result", "tool_use_id": id, "content": output, "is_error": is_error}));
         }
 
-        let mut notes = Vec::new();
+        match ui.poll() {
+            Ok(notes) => actions.extend(notes),
+            Err(()) => cancelled = true,
+        }
+        let mut notes = std::mem::take(&mut actions);
+        if !notes.is_empty() {
+            append_jsonl(&trajectory, &json!({"type":"steered","turn":turn,"notes":notes}));
+        }
         match std::fs::read_to_string(&context_path) {
-            Ok(after) if after != snapshot => match serde_json::from_str::<Value>(&after).map_err(|e| e.to_string()).and_then(|v| validate_history(&v)) {
-                Ok(new_history) => {
-                    append_jsonl(&trajectory, &json!({"type": "context_replaced", "turn": turn, "messages_before": messages.len(), "messages_after": new_history.len()}));
-                    step["extra"]["context_replaced"] = json!({"messages_before": messages.len(), "messages_after": new_history.len()});
-                    messages = new_history;
-                    notes.push(format!("[context replaced from {}]", context_path.display()));
+            Ok(after) if after != snapshot => {
+                match serde_json::from_str::<Value>(&after).map_err(|e| e.to_string()).and_then(|v| validate_history(&v)) {
+                    Ok(new_history) => {
+                        append_jsonl(
+                            &trajectory,
+                            &json!({"type": "context_replaced", "turn": turn, "messages_before": session.history.len(), "messages_after": new_history.len()}),
+                        );
+                        step["extra"]["context_replaced"] =
+                            json!({"messages_before": session.history.len(), "messages_after": new_history.len()});
+                        session.history = new_history;
+                        notes.push(format!("[context replaced from {}]", context_path.display()));
+                    }
+                    Err(e) => notes.push(format!("[context file rejected, history unchanged: {e}]")),
                 }
-                Err(e) => notes.push(format!("[context file rejected, history unchanged: {e}]")),
-            },
+            }
             Ok(_) => {}
             Err(e) => notes.push(format!("[context file unreadable, history unchanged: {e}]")),
         }
@@ -480,12 +569,17 @@ fn run(args: Args) -> i32 {
         atif.set_totals(&totals.atif(priced), json!({"turns": turn}));
         atif.save();
 
-        messages.push(json!({"role": "assistant", "content": content}));
+        session.history.push(json!({"role": "assistant", "content": content}));
         let mut user_content = results;
         for n in notes {
             user_content.push(json!({"type": "text", "text": n}));
         }
         user_content.push(json!({"type": "text", "text": status}));
-        messages.push(json!({"role": "user", "content": user_content}));
+        session.history.push(json!({"role": "user", "content": user_content}));
+        if cancelled {
+            session.save().map_err(|e| e.to_string())?;
+            finish(ui, &mut atif, "cancelled", turn, &totals, "");
+            return Ok(130);
+        }
     }
 }

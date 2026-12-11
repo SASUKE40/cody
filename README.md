@@ -4,7 +4,7 @@ Cody is a small coding agent written in Rust. It uses one persistent Python sess
 
 ## Quick start
 
-You’ll need Linux or macOS, Rust with 2024 edition support, a C compiler, and Python 3.
+You’ll need Linux or macOS, Rust 1.89 or newer, a C compiler, and Python 3.
 
 Install Cody from the repository root and list available providers.
 
@@ -27,6 +27,6 @@ Prefer a local model? Start Ollama with `qwen3` installed.
 cody --model ollama/qwen3 "Explain this project"
 ```
 
-Run `cody --help` for options or `cargo test --locked` for offline tests.
+Run `cody` to chat, `cody --continue` to resume, or `cody --help` for options.
 
-[Model settings](docs/reference.md#choose-a-model) · [Run files](docs/reference.md#run-files) · [Benchmarks](docs/reference.md#evaluate) · [TLA+ model](spec/README.md)
+[Sessions](docs/reference.md#sessions-and-steering) · [Permissions](docs/reference.md#permissions) · [Model settings](docs/reference.md#choose-a-model) · [Benchmarks](docs/reference.md#compare-cody-and-pi) · [TLA+ model](spec/README.md)

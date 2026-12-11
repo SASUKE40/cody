@@ -1,0 +1,160 @@
+//! Line-oriented terminal and JSON-RPC front ends. Only the agent loop changes
+//! the conversation. Steering is consumed at safe boundaries between actions.
+use serde_json::{Value, json};
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::sync::mpsc::{Receiver, channel};
+
+pub struct Ui {
+    interactive: bool,
+    stream: bool,
+    rpc: bool,
+    input: Option<Receiver<String>>,
+    active_id: Option<Value>,
+}
+
+fn send(value: Value) {
+    println!("{value}");
+    let _ = io::stdout().flush();
+}
+
+fn error(id: Value, code: i32, message: &str) {
+    send(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}));
+}
+
+pub fn event(rpc: bool, method: &str, params: Value) {
+    if rpc {
+        send(json!({"jsonrpc":"2.0","method":method,"params":params}));
+    }
+}
+
+pub fn delta(rpc: bool, text: &str) {
+    if rpc {
+        event(true, "delta", json!({"text":text}));
+    } else {
+        eprint!("{text}");
+        let _ = io::stderr().flush();
+    }
+}
+
+impl Ui {
+    pub fn new(interactive: bool, rpc: bool, ask: bool, stream: bool) -> Self {
+        let input = (interactive || ask).then(|| {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                for line in io::stdin().lock().lines().map_while(Result::ok) {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            rx
+        });
+        Self { interactive, rpc, input, stream, active_id: None }
+    }
+
+    fn rpc_input(&mut self, line: &str, busy: bool) -> Option<String> {
+        let Ok(req) = serde_json::from_str::<Value>(line) else {
+            error(Value::Null, -32700, "Parse error");
+            return None;
+        };
+        let id = req["id"].clone();
+        if req["jsonrpc"] != "2.0" || !req["method"].is_string() || !(id.is_null() || id.is_number() || id.is_string()) {
+            error(Value::Null, -32600, "Invalid request");
+            return None;
+        }
+        let result = match req["method"].as_str().unwrap() {
+            "status" => Ok(json!({"busy":busy})),
+            "cancel" if busy => Ok(json!(true)),
+            "prompt" if busy => Err((-32001, "Busy, use steer")),
+            "steer" | "cancel" if !busy => Err((-32001, "No active prompt")),
+            "prompt" | "steer" => {
+                if let Some(text) = req["params"]["text"].as_str().filter(|s| !s.trim().is_empty()) {
+                    if !busy {
+                        self.active_id = req.get("id").cloned();
+                        return Some(text.into());
+                    }
+                    if req.get("id").is_some() {
+                        send(json!({"jsonrpc":"2.0","id":id,"result":true}));
+                    }
+                    return Some(text.into());
+                }
+                Err((-32602, "Expected params.text"))
+            }
+            _ => Err((-32601, "Method not found")),
+        };
+        if req.get("id").is_some() {
+            match result {
+                Ok(v) => send(json!({"jsonrpc":"2.0","id":id,"result":v})),
+                Err((code, msg)) => error(id, code, msg),
+            }
+        }
+        if busy && req["method"] == "cancel" { Some(String::new()) } else { None }
+    }
+
+    pub fn prompt(&mut self) -> Option<String> {
+        if !self.interactive {
+            return None;
+        }
+        loop {
+            if !self.rpc {
+                eprint!("cody> ");
+            }
+            let line = self.input.as_ref()?.recv().ok()?;
+            if self.rpc {
+                if let Some(text) = self.rpc_input(&line, false) {
+                    return Some(text);
+                }
+            } else {
+                match line.trim() {
+                    "/exit" | "/quit" => return None,
+                    "" => continue,
+                    _ => return Some(line),
+                }
+            }
+        }
+    }
+
+    // Err means cancel. Don't start pending tool calls after a change in direction.
+    pub fn poll(&mut self) -> Result<Vec<String>, ()> {
+        let mut notes = Vec::new();
+        if self.interactive {
+            while let Ok(line) = self.input.as_ref().unwrap().try_recv() {
+                if self.rpc {
+                    if let Some(text) = self.rpc_input(&line, true) {
+                        if text.is_empty() {
+                            return Err(());
+                        }
+                        notes.push(text);
+                    }
+                } else if matches!(line.trim(), "/cancel" | "/exit" | "/quit") {
+                    return Err(());
+                } else if !line.trim().is_empty() {
+                    notes.push(line);
+                }
+            }
+        }
+        Ok(notes)
+    }
+
+    pub fn approve(&self, code: &str) -> bool {
+        eprintln!("Run this Python code?\n{}", code.escape_debug());
+        eprint!("Allow once [y/N] ");
+        self.input.as_ref().and_then(|rx| rx.recv().ok()).is_some_and(|v| matches!(v.trim(), "y" | "yes"))
+    }
+
+    pub fn fail(&mut self, why: &str) {
+        if let Some(id) = self.active_id.take() {
+            error(id, -32000, why);
+        }
+    }
+
+    pub fn finish(&mut self, reason: &str, text: &str, summary: &Value) {
+        if self.rpc {
+            if let Some(id) = self.active_id.take() {
+                send(json!({"jsonrpc":"2.0","id":id,"result":summary}));
+            }
+        } else if reason == "done" && !(self.stream && io::stdout().is_terminal() && io::stderr().is_terminal()) {
+            println!("{text}");
+        }
+    }
+}
