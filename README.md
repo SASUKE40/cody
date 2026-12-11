@@ -20,6 +20,18 @@ Options: `--model` (default `claude-opus-5-5`), `--effort` (default `high`), `--
 
 The state directory holds `context.json`, `trajectory.jsonl` (every API response and tool result), `summary.json` (tokens, cost, turns, exit reason) and any clipped long outputs.
 
+## Evaluating with Harbor
+
+`eval/cody_harbor.py` is a Harbor agent: it uploads a static Linux build of Cody into the task container, installs `python3` if missing, and runs Cody with the task instruction. Cody's state directory is Harbor's agent log directory, so each trial keeps its trajectory, and Harbor gets tokens and cost from `summary.json`.
+
+```sh
+export ANTHROPIC_API_KEY=...
+eval/run.sh                                  # fix-git from Terminal-Bench 2.1, 5 attempts
+ATTEMPTS=10 eval/run.sh --ak effort=xhigh    # extra args go to `harbor run`
+```
+
+`eval/run.sh` builds the binary for `x86_64-unknown-linux-musl` (on Linux with `gcc`, elsewhere with `cargo zigbuild`) and runs `harbor run -d terminal-bench/terminal-bench-2-1 -i fix-git --agent-import-path cody_harbor:Cody`. Agent options (`--ak key=value`): `effort`, `max_tokens`, `max_turns`, `code_timeout`. Set `CODY_BINARY` to use a binary built elsewhere.
+
 ## Tests
 
 `cargo test` runs the loop end to end against a scripted fake API: tool calls, persistent state, subprocess capture, model-driven compaction, timeouts and restarts.

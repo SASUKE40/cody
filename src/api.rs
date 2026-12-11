@@ -13,6 +13,9 @@ pub struct Client {
 
 impl Client {
     pub fn from_env(betas: &[&str]) -> Result<Self, String> {
+        // ring instead of aws-lc so the binary builds statically for musl without a C toolchain for it.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let base = std::env::var("ANTHROPIC_BASE_URL").unwrap_or_else(|_| "https://api.anthropic.com".into());
         let auth = if let Ok(k) = std::env::var("ANTHROPIC_API_KEY") {
             ("x-api-key", k)

@@ -61,6 +61,10 @@ fn parse_args() -> Result<Args, String> {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
             "-h" | "--help" => return Err(String::new()),
+            "-V" | "--version" => {
+                println!("cody {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             "--model" => a.model = val(&arg)?,
             "--effort" => a.effort = val(&arg)?,
             "--max-tokens" => a.max_tokens = val(&arg)?.parse().map_err(|e| format!("--max-tokens: {e}"))?,
