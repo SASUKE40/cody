@@ -37,7 +37,9 @@ impl Python {
 
     fn spawn(&self) -> std::io::Result<Proc> {
         use std::os::unix::process::CommandExt;
-        let mut child = Command::new(&self.python)
+        let mut cmd = Command::new(&self.python);
+        crate::provider::remove_keys(&mut cmd);
+        let mut child = cmd
             .process_group(0)
             .arg("-u")
             .arg(&self.runner_path)

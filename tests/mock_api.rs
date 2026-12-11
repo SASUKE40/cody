@@ -1,4 +1,4 @@
-//! End-to-end test of the loop against a scripted fake Messages API.
+//! End-to-end test of the loop against scripted Messages and Chat Completions APIs.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -18,7 +18,8 @@ fn tool_use(id: &str, code: &str) -> Value {
     })
 }
 
-fn serve(responses: Vec<Value>) -> (String, Arc<Mutex<Vec<Value>>>) {
+type Requests = Arc<Mutex<Vec<(String, Value)>>>;
+fn serve(responses: Vec<Value>) -> (String, Requests) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -28,6 +29,7 @@ fn serve(responses: Vec<Value>) -> (String, Arc<Mutex<Vec<Value>>>) {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut headers = String::new();
             let mut len = 0usize;
             loop {
                 let mut line = String::new();
@@ -35,6 +37,7 @@ fn serve(responses: Vec<Value>) -> (String, Arc<Mutex<Vec<Value>>>) {
                     break;
                 }
                 let l = line.to_ascii_lowercase();
+                headers.push_str(&l);
                 if let Some(v) = l.strip_prefix("content-length:") {
                     len = v.trim().parse().unwrap();
                 }
@@ -47,7 +50,7 @@ fn serve(responses: Vec<Value>) -> (String, Arc<Mutex<Vec<Value>>>) {
             }
             let mut body = vec![0; len];
             reader.read_exact(&mut body).unwrap();
-            seen2.lock().unwrap().push(serde_json::from_slice(&body).unwrap());
+            seen2.lock().unwrap().push((headers, serde_json::from_slice(&body).unwrap()));
             let resp = responses.next().expect("unexpected extra request").to_string();
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp}", resp.len()).unwrap();
         }
@@ -81,8 +84,8 @@ print("had", len(msgs), "messages")
         }),
     ]);
     let state = tempdir();
-    let out = Command::new(env!("CARGO_BIN_EXE_cody"))
-        .args(["--state-dir", &state, "--code-timeout", "3", "do the thing"])
+    let out = cody(&state)
+        .args(["--code-timeout", "3", "do the thing"])
         .env("ANTHROPIC_BASE_URL", &addr)
         .env("ANTHROPIC_API_KEY", "test")
         .output()
@@ -91,13 +94,18 @@ print("had", len(msgs), "messages")
     assert!(out.status.success(), "stderr: {stderr}");
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "All done.");
 
-    let reqs = seen.lock().unwrap().clone();
+    let requests = seen.lock().unwrap();
+    let headers = &requests[0].0;
+    assert!(headers.starts_with("post /v1/messages "));
+    assert!(headers.contains("x-api-key: test"));
+    assert!(headers.contains("anthropic-beta:"));
+    let reqs: Vec<_> = requests.iter().map(|(_, body)| body).collect();
     assert_eq!(reqs.len(), 6);
     assert_eq!(reqs[0]["model"], "claude-opus-5-5");
     assert_eq!(reqs[0]["thinking"]["block_binding"]["prefix_mismatch_behavior"], "drop_block");
     assert!(reqs[0]["system"][0]["text"].as_str().unwrap().starts_with("You are a coding agent."));
 
-    let r1 = tool_result_text(&reqs[1]);
+    let r1 = tool_result_text(reqs[1]);
     assert!(r1.contains(r#""content":"2\n""#), "{r1}");
     assert!(r1.contains("[turn 1 | context 1,160 tokens"), "{r1}");
 
@@ -105,18 +113,18 @@ print("had", len(msgs), "messages")
     let m2 = reqs[2]["messages"].as_array().unwrap();
     assert_eq!(m2.len(), 3, "{m2:?}");
     assert_eq!(m2[0]["content"], "SUMMARY: earlier work set x = 5");
-    let r2 = tool_result_text(&reqs[2]);
+    let r2 = tool_result_text(reqs[2]);
     assert!(r2.contains("had 3 messages"), "{r2}");
     assert!(r2.contains("context replaced"), "{r2}");
 
-    let r3 = tool_result_text(&reqs[3]);
+    let r3 = tool_result_text(reqs[3]);
     assert!(r3.contains("from-subprocess") && r3.contains("5"), "{r3}");
 
-    let r4 = tool_result_text(&reqs[4]);
+    let r4 = tool_result_text(reqs[4]);
     assert!(r4.contains("Timed out after 3s") && r4.contains(r#""is_error":true"#), "{r4}");
 
     // Interpreter restarted: state is gone.
-    let r5 = tool_result_text(&reqs[5]);
+    let r5 = tool_result_text(reqs[5]);
     assert!(r5.contains("NameError"), "{r5}");
 
     let summary: Value = serde_json::from_str(&std::fs::read_to_string(format!("{state}/summary.json")).unwrap()).unwrap();
@@ -156,7 +164,198 @@ print("had", len(msgs), "messages")
 }
 
 fn tempdir() -> String {
-    let p = std::env::temp_dir().join(format!("cody-test-{}", std::process::id()));
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let p = std::env::temp_dir().join(format!("cody-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&p);
     p.to_string_lossy().into_owned()
+}
+
+fn cody(state: &str) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cody"));
+    cmd.env_clear().env("PATH", std::env::var_os("PATH").unwrap())
+        .args(["--state-dir", state, "--max-turns", "8"]);
+    cmd
+}
+
+fn chat(message: Value, finish: &str) -> Value {
+    json!({
+        "id": "completion", "model": "test-model",
+        "choices": [{"message": message, "finish_reason": finish}],
+        "usage": {"prompt_tokens": 20, "completion_tokens": 7, "prompt_tokens_details": {"cached_tokens": 12}}
+    })
+}
+
+fn done() -> Value {
+    chat(json!({"role": "assistant", "content": "Finished."}), "stop")
+}
+
+#[test]
+fn chat_completions_tool_round_trip() {
+    let call = |id: &str, code: &str| json!({
+        "id": id, "type": "function",
+        "function": {"name": "code", "arguments": json!({"code": code}).to_string()},
+        "extra_content": {"google": {"thought_signature": "signature"}}
+    });
+    let calls = json!([call("first", "import os\nassert not {'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'} & os.environ.keys()\nx = 7"), call("second", "x * 6")]);
+    let (addr, seen) = serve(vec![
+        chat(json!({"role": "assistant", "content": null, "tool_calls": calls,
+                    "reasoning_content": "plan"}), "tool_calls"),
+        done(),
+    ]);
+    let state = tempdir();
+    let out = cody(&state)
+        .env("ANTHROPIC_API_KEY", "unused")
+        .env("OPENAI_API_KEY", "test")
+        .env("OPENAI_BASE_URL", format!("{addr}/v1/"))
+        .args(["--model", "openai/test-model", "--max-tokens", "200", "compute"])
+        .output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Finished.");
+
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let (headers, body) = &requests[0];
+    assert!(headers.starts_with("post /v1/chat/completions "));
+    assert!(headers.contains("authorization: bearer test"));
+    assert!(!headers.contains("anthropic") && !headers.contains("x-api-key"));
+    assert_eq!(body["model"], "test-model");
+    assert_eq!(body["max_completion_tokens"], 200);
+    for key in ["system", "thinking", "output_config", "cache_control", "fallbacks", "max_tokens"] {
+        assert!(body.get(key).is_none(), "{key}");
+    }
+    assert_eq!(body["tools"][0]["function"]["name"], "code");
+    assert_eq!(body["tools"][0]["function"]["parameters"]["required"], json!(["code"]));
+    let m = &requests[1].1["messages"];
+    assert_eq!(m[0]["role"], "system");
+    assert_eq!(m[1], json!({"role": "user", "content": "compute"}));
+    assert_eq!(m[2]["tool_calls"], calls);
+    assert_eq!(m[2]["reasoning_content"], "plan");
+    assert_eq!(m[3]["tool_call_id"], "first");
+    assert_eq!(m[4], json!({"role":"tool", "tool_call_id":"second", "content":"42\n"}));
+    assert_eq!(m[5]["role"], "user");
+    assert!(m[5]["content"].as_str().unwrap().starts_with("[turn 1 | context 27 tokens"));
+    let summary: Value = serde_json::from_str(&std::fs::read_to_string(format!("{state}/summary.json")).unwrap()).unwrap();
+    assert_eq!(summary["input_tokens"], 16);
+    assert_eq!(summary["cache_read_input_tokens"], 24);
+    assert_eq!(summary["output_tokens"], 14);
+    assert!(summary["cost_usd"].is_null());
+}
+
+#[test]
+fn custom_endpoint_keeps_namespaces_and_does_not_borrow_keys() {
+    let (addr, seen) = serve(vec![done()]);
+    let out = cody(&tempdir())
+        .env("OPENAI_API_KEY", "unused")
+        .env("ANTHROPIC_API_KEY", "unused")
+        .args(["--base-url", &format!("{addr}/api/v1"), "--model", "vendor/id", "hello"])
+        .output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let requests = seen.lock().unwrap();
+    let (headers, body) = &requests[0];
+    assert!(headers.starts_with("post /api/v1/chat/completions "));
+    assert!(!headers.contains("authorization") && !headers.contains("x-api-key"));
+    assert_eq!(body["model"], "vendor/id");
+    assert!(body.get("max_tokens").is_none());
+}
+
+#[test]
+fn auto_selects_single_key_and_preserves_explicit_model_paths() {
+    let (addr, seen) = serve(vec![done(), done()]);
+    for args in [vec!["hello"], vec!["--model", "openrouter/vendor/model", "hello"]] {
+        let out = cody(&tempdir())
+            .env("OPENROUTER_API_KEY", "test")
+            .env("OPENROUTER_BASE_URL", &addr)
+            .args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests[0].1["model"], "openrouter/auto");
+    assert_eq!(requests[1].1["model"], "vendor/model");
+}
+
+#[test]
+fn cut_off_calls_never_run() {
+    let (addr, seen) = serve(vec![
+        chat(json!({"tool_calls": [{"function":{"arguments":"{"}}]}), "length"),
+        done(),
+    ]);
+    let out = cody(&tempdir())
+        .env("CODY_MODEL", "ollama/local")
+        .env("OLLAMA_BASE_URL", &addr)
+        .arg("hello").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let requests = seen.lock().unwrap();
+    let m = &requests[1].1["messages"];
+    assert_eq!(m[2]["content"], "[cut off]");
+    assert!(m[2].get("tool_calls").is_none());
+    assert!(m[3]["content"].as_str().unwrap().contains("no tool call was run"));
+}
+
+#[test]
+fn invalid_responses_do_not_finish_successfully() {
+    for (response, reason) in [
+        (json!({"error":{"message":"unknown model"}}), "api_error"),
+        (chat(json!({"refusal":"blocked"}), "stop"), "refusal"),
+        (chat(json!({"tool_calls":[{"id":"id","function":{"name":"code","arguments":"{"}}]}), "tool_calls"), "api_error"),
+    ] {
+        let (addr, _) = serve(vec![response]);
+        let state = tempdir();
+        let out = cody(&state).env("CODY_BASE_URL", &addr)
+            .args(["--model", "local", "hello"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let summary: Value = serde_json::from_str(&std::fs::read_to_string(format!("{state}/summary.json")).unwrap()).unwrap();
+        assert_eq!(summary["exit_reason"], reason);
+    }
+}
+
+#[test]
+fn help_and_provider_errors_are_actionable_offline() {
+    let state = tempdir();
+    for flag in ["--help", "--providers"] {
+        let out = cody(&state).arg(flag).output().unwrap();
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("gemini"));
+    }
+    for (provider, hint) in [("unknown", "--providers"), ("gemini", "GEMINI_API_KEY"), ("ollama", "--model")] {
+        let out = cody(&state).args(["--provider", provider, "hello"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(hint));
+    }
+    assert!(!std::path::Path::new(&state).exists());
+}
+
+#[test]
+fn saved_gateway_settings_and_cli_override() {
+    let (addr, seen) = serve(vec![done(), done()]);
+    for args in [vec!["hello"], vec!["--provider", "gemini", "hello"]] {
+        let out = cody(&tempdir())
+            .env("CODY_BASE_URL", &addr)
+            .env("CODY_API_KEY", "gateway")
+            .env("CODY_MODEL", "vendor/model")
+            .env("GEMINI_BASE_URL", &addr)
+            .env("GEMINI_API_KEY", "provider")
+            .args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests[0].1["model"], "vendor/model");
+    assert!(requests[0].0.contains("authorization: bearer gateway"));
+    assert_eq!(requests[1].1["model"], "gemini-flash-latest");
+    assert!(requests[1].0.contains("authorization: bearer provider"));
+}
+
+#[test]
+fn ambiguous_keys_and_invalid_urls_fail_before_startup() {
+    let state = tempdir();
+    let out = cody(&state).env("OPENAI_API_KEY", "a").env("MISTRAL_API_KEY", "b")
+        .arg("hello").output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--provider"));
+    let out = cody(&state)
+        .args(["--base-url", "https://example.org/v1?key=private", "--model", "abc", "hello"])
+        .output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("private"));
+    assert!(!std::path::Path::new(&state).exists());
 }
