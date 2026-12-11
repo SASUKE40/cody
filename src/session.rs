@@ -1,0 +1,165 @@
+//! Persist conversation checkpoints, never executable interpreter snapshots.
+use crate::{Args, atif, context, provider::Provider, validate_history};
+use serde_json::{Value, json};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+pub struct Session {
+    pub id: String,
+    pub task: String,
+    pub history: Vec<Value>,
+    pub resumed: bool,
+    file: PathBuf,
+    metadata: Value,
+}
+
+pub fn list(dir: &Path) -> Result<Vec<String>, String> {
+    let folder = dir.join("sessions");
+    let mut files = Vec::new();
+    if folder.is_dir() {
+        for entry in fs::read_dir(folder).map_err(|e| e.to_string())?.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("json") && entry.file_type().is_ok_and(|t| t.is_file()) {
+                files.push((entry.metadata().and_then(|m| m.modified()).ok(), p));
+            }
+        }
+    }
+    files.sort_by(|a, b| b.cmp(a));
+    Ok(files.into_iter().filter_map(|(_, p)| Some(p.file_stem()?.to_str()?.to_string())).collect())
+}
+
+pub fn choose(dir: &Path) -> Result<String, String> {
+    let ids = list(dir)?;
+    if ids.is_empty() {
+        return Err("no saved sessions in this state directory".into());
+    }
+    for (i, id) in ids.iter().enumerate() {
+        if let Ok(v) = load(dir, id) {
+            let title: String = v["task"].as_str().unwrap_or("").chars().take(70).collect();
+            eprintln!("{}  {id}  {}", i + 1, title.escape_debug());
+        }
+    }
+    eprint!("Resume number: ");
+    let mut line = String::new();
+    io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    line.trim()
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|i| ids.get(i).cloned())
+        .ok_or("invalid selection".into())
+}
+
+fn load(dir: &Path, id: &str) -> Result<Value, String> {
+    let path = dir.join("sessions").join(format!("{id}.json"));
+    let data = fs::read(path).map_err(|e| format!("session {id}: {e}"))?;
+    serde_json::from_slice(&data).map_err(|e| format!("invalid session: {e}"))
+}
+
+impl Session {
+    pub fn open(args: &mut Args) -> Result<(Self, Provider), String> {
+        if args.state_dir.is_symlink() || args.state_dir.join("sessions").is_symlink() {
+            return Err("use a real directory for run state and sessions".into());
+        }
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        let resumed = args.resume.is_some();
+        let (id, task, mut history) = if let Some(prefix) = &args.resume {
+            let ids = list(&args.state_dir)?;
+            let mut matches = ids.iter().filter(|s| s.starts_with(prefix));
+            let id = matches.next().ok_or("no matching session")?.clone();
+            if !prefix.is_empty() && matches.next().is_some() {
+                return Err("ambiguous session prefix".into());
+            }
+            let v = load(&args.state_dir, &id)?;
+            if v["cwd"] != json!(cwd) {
+                return Err("session belongs to another working directory".into());
+            }
+            if v["mode"] != args.mode.name() || v["verify"] != json!(args.verify) || v["ask"] != args.ask {
+                return Err("resume requires the original sandbox, approval and verification options".into());
+            }
+            if args.provider.is_none() && args.model.is_none() && args.base_url.is_none() {
+                args.provider = v["provider"].as_str().map(str::to_owned);
+                args.model = v["model"].as_str().map(str::to_owned);
+            }
+            let mut history = v["messages"].as_array().ok_or("invalid session")?.clone();
+            if history.last().is_some_and(|m| m["role"] == "assistant") && args.task.is_empty() {
+                args.task = "Continue from the previous response. Check for unfinished work.".into();
+            }
+            context::note(
+                &mut history,
+                "Session resumed with a fresh Python interpreter. Files persist, Python variables do not. Check the workspace before repeating any changes.",
+            );
+            if let Some(pending) = v["interrupted"].as_str() {
+                context::note(
+                    &mut history,
+                    &format!(
+                        "An interrupted tool batch may have changed files. Inspect results before continuing. Do not blindly repeat these calls: {pending}"
+                    ),
+                );
+            }
+            if !args.task.is_empty() {
+                context::note(&mut history, &args.task);
+            }
+            (id, v["task"].as_str().ok_or("missing original task")?.to_string(), validate_history(&Value::Array(history))?)
+        } else {
+            (atif::uuid4(), args.task.clone(), Vec::new())
+        };
+        if !resumed {
+            context::note(&mut history, &task);
+        }
+        let provider = Provider::resolve(args.provider.take(), args.model.take(), args.base_url.take())?;
+        let folder = args.state_dir.join("sessions");
+        fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let file = folder.join(format!("{id}.json"));
+        let metadata = json!({"cwd":cwd,"task":task,"provider":provider.name,"model":provider.model,
+                            "mode":args.mode.name(),"verify":args.verify,"ask":args.ask});
+        Ok((Self { id, task, history, resumed, file, metadata }, provider))
+    }
+
+    pub fn pending(&self, calls: &[Value]) -> io::Result<()> {
+        let excerpt: String = serde_json::to_string(calls)?.chars().take(2000).collect();
+        self.checkpoint(Some(excerpt))
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        self.checkpoint(None)
+    }
+
+    fn checkpoint(&self, interrupted: Option<String>) -> io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let tmp = self.file.with_extension(format!("{}.tmp", std::process::id()));
+        let f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        let mut out = self.metadata.clone();
+        out["messages"] = json!(self.history);
+        if let Some(s) = interrupted {
+            out["interrupted"] = json!(s);
+        }
+        serde_json::to_writer(&f, &out)?;
+        f.sync_all()?;
+        fs::rename(tmp, &self.file)
+    }
+}
+
+// The context, cumulative log, latest summary and ATIF file are shared by
+// sessions in a state directory. Never let two live workers overwrite them.
+pub fn lock(state: &Path) -> Result<fs::File, String> {
+    for name in [
+        "context.json",
+        "trajectory.json",
+        "trajectory.jsonl",
+        "trajectory.json.tmp",
+        "summary.json",
+        "sessions",
+        "outputs",
+        "run.lock",
+    ] {
+        if state.join(name).is_symlink() {
+            return Err(format!("refusing symlink in run state: {name}"));
+        }
+    }
+    let file = fs::OpenOptions::new().create(true).append(true).open(state.join("run.lock")).map_err(|e| e.to_string())?;
+    file.try_lock().map_err(|e| format!("cannot lock run state, use a separate --state-dir: {e}"))?;
+    Ok(file)
+}

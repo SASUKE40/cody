@@ -106,7 +106,10 @@ impl Provider {
         let (name, model) = match (name.as_deref(), model.as_deref().and_then(|s| s.split_once('/'))) {
             (Some(name), _) => (name, model.as_deref()),
             (None, Some((prefix, id))) => (prefix, Some(id)),
-            (None, None) => (detect()?, model.as_deref()),
+            (None, None) => match model.as_deref() {
+                Some(id) if PRESETS.iter().any(|p| !p.key_optional() && p.name == id) => (id, None),
+                id => (detect()?, id),
+            },
         };
         let p = PRESETS.iter().find(|p| p.name.eq_ignore_ascii_case(name)).ok_or_else(|| {
             format!("unknown provider {name:?}. Run cody --providers, or use --base-url for a compatible API")

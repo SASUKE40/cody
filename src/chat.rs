@@ -126,7 +126,7 @@ pub fn response(raw: Value) -> Result<Value, String> {
     Ok(json!({
         "id": raw["id"], "model": raw["model"], "content": content, "stop_reason": stop,
         "stop_details": msg["refusal"].as_str().unwrap_or(finish),
-        "usage": {"input_tokens": prompt - cached, "cache_read_input_tokens": cached,
+        "usage": {"input_tokens": usage["prompt_tokens"].as_u64().map(|n| n-cached), "cache_read_input_tokens": cached,
                   "output_tokens": usage["completion_tokens"]}
     }))
 }

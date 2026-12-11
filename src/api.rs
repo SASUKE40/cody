@@ -24,11 +24,7 @@ fn root_certs() -> RootCerts {
             Vec::new()
         }
     };
-    if certs.is_empty() {
-        RootCerts::WebPki
-    } else {
-        RootCerts::new_with_certs(&certs)
-    }
+    if certs.is_empty() { RootCerts::WebPki } else { RootCerts::new_with_certs(&certs) }
 }
 
 const BETAS: &[&str] = &["thinking-binding-controls-2026-08-01", "server-side-fallback-2026-07-01"];
@@ -36,12 +32,14 @@ const BETAS: &[&str] = &["thinking-binding-controls-2026-08-01", "server-side-fa
 pub struct Client {
     agent: Agent,
     pub provider: Provider,
+    stream: bool,
+    rpc: bool,
     fallbacks: bool,
     betas: String,
 }
 
 impl Client {
-    pub fn new(provider: Provider, fallbacks: bool) -> Self {
+    pub fn new(provider: Provider, fallbacks: bool, stream: bool, rpc: bool) -> Self {
         // ring instead of aws-lc so the binary builds statically for musl without a C toolchain for it.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -53,10 +51,17 @@ impl Client {
             .build()
             .into();
         let betas: Vec<_> = BETAS.iter().copied().filter(|b| fallbacks || !b.starts_with("server-side-fallback")).collect();
-        Self { agent, provider, fallbacks, betas: betas.join(",") }
+        Self { agent, provider, fallbacks, stream, rpc, betas: betas.join(",") }
     }
 
-    pub fn create(&self, system: &str, history: &[Value], tools: &Value, max_tokens: Option<u64>, effort: Option<&str>) -> Result<Value, String> {
+    pub fn create(
+        &self,
+        system: &str,
+        history: &[Value],
+        tools: &Value,
+        max_tokens: Option<u64>,
+        effort: Option<&str>,
+    ) -> Result<Value, String> {
         let model = &self.provider.model;
         if self.provider.anthropic() {
             let mut body = json!({
@@ -72,7 +77,14 @@ impl Client {
             if self.fallbacks {
                 body["fallbacks"] = json!("default");
             }
-            return self.post(&body);
+            if self.stream {
+                body["stream"] = json!(true);
+            }
+            let raw = self.post(&body)?;
+            if !raw["content"].is_array() || !raw["stop_reason"].is_string() {
+                return Err("invalid Messages response".into());
+            }
+            return Ok(raw);
         }
         let mut body = json!({
             "model": model,
@@ -83,7 +95,24 @@ impl Client {
             let field = if self.provider.name == "openai" { "max_completion_tokens" } else { "max_tokens" };
             body[field] = json!(limit);
         }
-        chat::response(self.post(&body)?)
+        if self.stream {
+            body["stream"] = json!(true);
+            body["stream_options"] = json!({"include_usage":true});
+        }
+        let raw = match self.post(&body) {
+            Err(error) if self.stream && error.starts_with("HTTP 400:") && error.contains("stream_options") => {
+                // Some compatible servers support streaming without usage options.
+                body.as_object_mut().unwrap().remove("stream_options");
+                self.post(&body)?
+            }
+            result => result?,
+        };
+        let streamed = raw["streamed"] == true;
+        let mut response = chat::response(raw)?;
+        if streamed {
+            response["streamed"] = json!(true);
+        }
+        Ok(response)
     }
 
     /// Retry rate limits, overloads, 5xx and transport errors.
@@ -95,10 +124,7 @@ impl Client {
                 eprintln!("[cody] retrying in {}s after: {last_err}", backoff.as_secs());
                 std::thread::sleep(backoff);
             }
-            let mut req = self
-                .agent
-                .post(&self.provider.url)
-                .header("content-type", "application/json");
+            let mut req = self.agent.post(&self.provider.url).header("content-type", "application/json");
             if let Some((name, value)) = &self.provider.auth {
                 req = req.header(*name, value);
             }
@@ -116,6 +142,19 @@ impl Client {
                 }
             };
             let status = resp.status().as_u16();
+            if status == 200
+                && resp
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|t| t.starts_with("text/event-stream"))
+            {
+                return crate::stream::read(
+                    std::io::BufReader::new(resp.body_mut().as_reader()),
+                    self.provider.anthropic(),
+                    self.rpc,
+                );
+            }
             let text = resp.body_mut().read_to_string().unwrap_or_default();
             match status {
                 200 => return serde_json::from_str(&text).map_err(|e| format!("bad JSON from API: {e}")),
