@@ -57,6 +57,12 @@ export RUNTA_TOKEN=... ANTHROPIC_API_KEY=...
 eval/compare/run.sh
 ```
 
+The job `eval/compare/shadow-relay-opus-5-5.yaml` runs the same 8 agents on `shadow-relay` from Terminal-Bench 4.1 (`terminal-bench/terminal-bench@4.1.0`).
+
+```sh
+eval/compare/run.sh eval/compare/shadow-relay-opus-5-5.yaml
+```
+
 - Use openhands-sdk. The openhands agent sends `temperature`, and Opus 5.5 rejects it.
 - codex uses only the OpenAI Responses API. `eval/compare/codex_claude.py` starts a LiteLLM proxy in the task container. The proxy sends the requests to Claude.
 - `eval/compare/dsh_harbor.py` runs DeepSeek Harness. It uses Claude through the pi-ai plugin of the harness.
