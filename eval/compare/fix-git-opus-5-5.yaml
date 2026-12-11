@@ -1,0 +1,40 @@
+# One Harbor job: Cody and 7 other agents on fix-git, all with Claude Opus 5.5.
+# Run from the repository root with eval/compare/run.sh.
+job_name: fix-git-opus-5-5
+jobs_dir: jobs
+n_samples: 1
+n_concurrent_trials: 8
+agent_setup_timeout_multiplier: 4
+environment:
+  type: runta
+  override_storage_mb: 32768
+datasets:
+  - name: terminal-bench/terminal-bench-2-1
+    task_names: [terminal-bench/fix-git]
+agents:
+  - import_path: cody_harbor:Cody
+    model_name: anthropic/claude-opus-5-5
+  - name: claude-code
+    model_name: anthropic/claude-opus-5-5
+  - name: pi
+    model_name: anthropic/claude-opus-5-5
+  - name: opencode-v2
+    model_name: anthropic/claude-opus-5-5
+  - name: openhands-sdk
+    model_name: anthropic/claude-opus-5-5
+  - name: grok-build
+    model_name: anthropic/claude-opus-5-5
+    kwargs:
+      grok_config:
+        model:
+          claude-opus-5-5:
+            extra_headers:
+              anthropic-version: "2023-06-01"
+  # Codex speaks only the Responses API. A LiteLLM proxy in the task container sends it to Claude.
+  - import_path: codex_claude:CodexClaude
+    model_name: openai/claude-opus-5-5
+    base_url: http://127.0.0.1:4000/v1
+    model_api_key_name: CODEX_PROXY_KEY
+  # DeepSeek Harness reaches Claude through its pi-ai plugin.
+  - import_path: dsh_harbor:DeepSeekHarnessAgent
+    model_name: anthropic/claude-opus-5-5
