@@ -29,6 +29,18 @@ REPO = Path(__file__).resolve().parent.parent
 DEFAULT_BINARY = REPO / "target" / "x86_64-unknown-linux-musl" / "release" / "cody"
 REMOTE_BINARY = "/installed-agent/cody"
 FORWARDED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
+# Hosts that reserve the ANTHROPIC_* names (e.g. Claude Code cloud environments)
+# can pass Cody's credentials as CODY_ANTHROPIC_*; those win over the plain names.
+OVERRIDE_PREFIX = "CODY_"
+
+
+def forwarded_env() -> dict[str, str]:
+    env = {}
+    for name in FORWARDED_ENV:
+        value = os.environ.get(OVERRIDE_PREFIX + name) or os.environ.get(name)
+        if value:
+            env[name] = value
+    return env
 
 
 class CodyOptions(InstalledAgentOptions):
@@ -86,10 +98,12 @@ class Cody(BaseInstalledAgent):
         environment: BaseEnvironment,
         context: AgentContext,
     ) -> None:
-        env = {k: v for k in FORWARDED_ENV if (v := os.environ.get(k))}
+        env = forwarded_env()
         env.update(self._extra_env)
         if not ("ANTHROPIC_API_KEY" in env or "ANTHROPIC_AUTH_TOKEN" in env):
-            raise RuntimeError("Set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN) for Cody.")
+            raise RuntimeError(
+                "Set ANTHROPIC_API_KEY or CODY_ANTHROPIC_API_KEY (or the AUTH_TOKEN variants) for Cody."
+            )
 
         log_dir = self.environment_logs_dir.as_posix()
         flags = [f"--state-dir {shlex.quote(log_dir)}"]
