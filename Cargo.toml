@@ -2,6 +2,10 @@
 name = "cody"
 version = "0.1.0"
 edition = "2024"
+description = "A terminal coding agent with one persistent Python tool"
+repository = "https://github.com/SASUKE40/cody"
+homepage = "https://sasuke40.github.io/cody/"
+keywords = ["coding-agent", "cli", "llm", "ollama", "python"]
 
 [dependencies]
 serde_json = { version = "1.0.157", features = ["preserve_order"] }

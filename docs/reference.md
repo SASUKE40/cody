@@ -2,6 +2,12 @@
 
 [Quick start](../README.md#quick-start)
 
+## Build from source
+
+On Linux or macOS, install Rust 1.89 or newer, a C compiler and Python 3. From the repository root, run `cargo install --path . --locked`.
+
+The [binary installer](../scripts/install.sh) checks the SHA-256 digest before installing. Set `CODY_INSTALL_DIR` to change the default directory, `~/.local/bin`.
+
 ## How it works
 
 - Cody sends the conversation to the model. Then it runs the tool calls and adds the results.
