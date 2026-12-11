@@ -30,7 +30,9 @@ eval/run.sh                                  # fix-git from Terminal-Bench 2.1, 
 ATTEMPTS=10 eval/run.sh --ak effort=xhigh    # extra args go to `harbor run`
 ```
 
-`eval/run.sh` builds the binary for `x86_64-unknown-linux-musl` (on Linux with `gcc`, elsewhere with `cargo zigbuild`) and runs `harbor run -d terminal-bench/terminal-bench-2-1 -i fix-git --agent-import-path cody_harbor:Cody`. Agent options (`--ak key=value`): `effort`, `max_tokens`, `max_turns`, `code_timeout`. Set `CODY_BINARY` to use a binary built elsewhere.
+`eval/run.sh` builds the binary for `x86_64-unknown-linux-musl` (on Linux with `gcc`, elsewhere with `cargo zigbuild`) and runs `harbor run -d terminal-bench/terminal-bench-2-1 -i fix-git --agent-import-path cody_harbor:Cody`. Agent options (`--ak key=value`): `effort`, `max_tokens`, `max_turns`, `code_timeout`. Set `CODY_BINARY` to use a binary built elsewhere. Where the host reserves `ANTHROPIC_*` names (as Claude Code cloud environments do), set `CODY_ANTHROPIC_API_KEY` instead; the adapter passes it to Cody as `ANTHROPIC_API_KEY`. `CODY_ANTHROPIC_AUTH_TOKEN` and `CODY_ANTHROPIC_BASE_URL` work the same way.
+
+To run on [Runta](https://runta.com/docs/integrations/harbor) instead of local Docker: `uv tool install "harbor[runta]"`, set `RUNTA_TOKEN`, and pass `-e runta --override-storage-mb 32768` (Runta needs at least 32 GiB of disk).
 
 ## Tests
 
