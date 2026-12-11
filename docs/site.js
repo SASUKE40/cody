@@ -46,16 +46,22 @@ for (const command of document.querySelectorAll(".command")) {
   button.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(code.textContent);
-      statusText.textContent = "Command copied";
+      statusText.classList.remove("error");
+      statusText.textContent = "Copied";
       icon.setAttribute("href", "#check");
       clearTimeout(reset);
       reset = setTimeout(() => icon.setAttribute("href", "#copy"), 2000);
     } catch {
+      icon.setAttribute("href", "#copy");
       window.getSelection().selectAllChildren(code);
-      statusText.textContent = "Command selected. Use your device’s Copy action.";
+      statusText.classList.add("error");
+      statusText.textContent = "Copy the selected command manually.";
     }
     clearTimeout(hideStatus);
-    hideStatus = setTimeout(() => { statusText.textContent = ""; }, 2500);
+    hideStatus = setTimeout(() => {
+      statusText.textContent = "";
+      statusText.classList.remove("error");
+    }, 2500);
   });
   command.append(button);
 }

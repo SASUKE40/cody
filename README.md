@@ -5,21 +5,21 @@
 [![One tool](https://img.shields.io/badge/one_tool-code-3155ed)](docs/reference.md#how-it-works)
 [![GitHub stars](https://img.shields.io/github/stars/SASUKE40/cody?style=flat)](https://github.com/SASUKE40/cody/stargazers)
 
-Cody is a small Rust coding agent. One tool, `code`, lets the model read files, edit code, and run tests in a persistent Python session.
+A Rust coding agent built around one persistent Python session.
 
-[Website](https://sasuke40.github.io/cody/) · [Providers](docs/reference.md#choose-a-model) · [Sessions](docs/reference.md#sessions-and-steering) · [Permissions](docs/reference.md#permissions) · [Benchmarks](docs/reference.md#compare-cody-and-pi) · [TLA+ model](spec/README.md)
+[Website](https://sasuke40.github.io/cody/) · [Docs](docs/reference.md) · [Build from source](docs/reference.md#build-from-source) · [Benchmarks](docs/reference.md#compare-cody-and-pi) · [TLA+ model](spec/README.md)
 
 ## Quick start
 
-Install on Linux or macOS with Python 3 (x86-64 or ARM64).
+Linux or macOS (x86-64 or ARM64) with Python 3 and curl.
 
 ```sh
 curl -fsSL https://github.com/SASUKE40/cody/releases/latest/download/install.sh | sh
 ```
 
-Add `~/.local/bin` to your `PATH` if needed. Run `cody --providers` to see your options.
+Add `~/.local/bin` to your `PATH` if needed. [View providers](docs/reference.md#choose-a-model) with `cody --providers`.
 
-**Use an isolated workspace.** Cody runs code with your permissions. Use `--ask` to review each call.
+**Use an isolated workspace.** Cody runs code with your permissions. [`--ask`](docs/reference.md#permissions) prompts before each tool call.
 
 ```sh
 # With GEMINI_API_KEY set
@@ -29,7 +29,7 @@ cody --ask --provider gemini "Fix the failing test"
 cody --ask --model ollama/qwen3 "Explain this project"
 ```
 
-Run `cody` to chat or `cody --continue` to resume. [Build from source](docs/reference.md#build-from-source)
+Run `cody` to chat or [`cody --continue`](docs/reference.md#sessions-and-steering) to resume.
 
 ## Star history
 
