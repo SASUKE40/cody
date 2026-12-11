@@ -1,0 +1,112 @@
+name: Build release binaries
+
+# Create a draft release pointing to a full commit SHA, then push release/vX.Y.Z.
+on:
+  push:
+    branches: ['release/v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Draft release tag (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  draft:
+    # GitHub only lists drafts for callers with push access.
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          tag="${TAG:-${GITHUB_REF_NAME#release/}}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft,targetCommitish \
+            --jq 'select(.isDraft) | .targetCommitish')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            asset: cody-linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            asset: cody-linux-arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            asset: cody-macos-x86_64
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            asset: cody-macos-arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      ASSET: ${{ matrix.asset }}
+      TAG: ${{ needs.draft.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.draft.outputs.sha }}
+          persist-credentials: false
+      - name: Build and test the draft commit
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')
+          test "v$version" = "$TAG"
+          rustup target add "$TARGET"
+          if [[ "$TARGET" == *-musl ]]; then
+            sudo apt-get update
+            sudo apt-get install -y musl-tools
+          fi
+          cargo test --locked --target "$TARGET"
+          cargo build --release --locked --target "$TARGET"
+          cp "target/$TARGET/release/cody" "$ASSET"
+          "./$ASSET" --providers
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 2
+
+  upload:
+    needs: [draft, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cody-*
+          merge-multiple: true
+          path: assets
+      - name: Attach binaries and installer to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.draft.outputs.tag }}
+          SHA: ${{ needs.draft.outputs.sha }}
+        run: |
+          test "$(gh release view "$TAG" --json isDraft,targetCommitish --jq 'select(.isDraft) | .targetCommitish')" = "$SHA"
+          sed "s/^version=.*/version=$TAG/" scripts/install.sh >assets/install.sh
+          cd assets
+          sha256sum cody-{linux,macos}-{arm64,x86_64} install.sh >SHA256SUMS
+          gh release upload "$TAG" cody-* install.sh SHA256SUMS
