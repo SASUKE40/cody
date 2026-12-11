@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 168 132" shape-rendering="crispEdges">
+  <title>Cody, a smiling pixel computer in blue sneakers, waving hello</title>
+  <defs>
+    <path id="star" d="M4 0h2v3h1v1h3v2H7v1H6v3H4V7H3V6H0V4h3V3h1z"/>
+    <g id="cloud">
+      <path fill="#b3c4ec" d="M0 10h2V7h4V5h4V2h3V0h9v2h3v4h5v2h3v2h2v5H0z"/>
+      <path fill="#fffef8" d="M1 11h2V8h4V6h4V3h3V1h7v2h3v4h5v2h3v2h2v2H1z"/>
+      <path fill="#e3ebff" d="M2 12h15v-2h6V8h6v2h2v2h2v2H2z"/>
+    </g>
+    <g id="grass">
+      <path fill="#263765" d="M0 2h2v2h2v2h1V0h2v6h1V4h2V2h2v2h-2v2H9v2H3V6H2V4H0z"/>
+      <path fill="#5074fe" d="M2 1h1v2H2zm6 1h1v2H8z"/>
+    </g>
+  </defs>
+  <!-- Surroundings -->
+  <use href="#cloud" x="18" y="21"/>
+  <use href="#cloud" x="125" y="36"/>
+  <g fill="#2c55fa">
+    <use href="#star" x="113" y="12"/>
+    <use href="#star" x="8" y="75"/>
+    <path d="M66 15h2v2h2v2h-2v2h-2v-2h-2v-2h2zm75 59h2v3h3v2h-3v3h-2v-3h-3v-2h3zM9 48h2v2H9zm142-26h2v2h-2zm-23 38h2v2h-2zM45 94h2v2h-2z"/>
+  </g>
+  <use href="#star" fill="#ffac28" x="31" y="83"/>
+  <use href="#star" fill="#ffac28" x="132" y="53"/>
+  <path fill="#9eaed7" d="M12 114h42v1H12zm101 0h44v1h-44zm-82 5h9v1h-9zm98 2h6v1h-6zM4 114h5v1H4zm143-5h5v1h-5zM36 109h4v1h-4z"/>
+  <use href="#grass" x="18" y="106"/>
+  <use href="#grass" x="133" y="106"/>
+  <path fill="#bacbfa" d="M40 114h8v-2h70v2h10v2h-7v2H50v-1H40z"/>
+  <g fill="#111b36">
+    <!-- Legs and shoes -->
+    <path d="M64 88h13v18H64zm31 0h13v18H95z"/>
+    <path fill="#8c9ac0" d="M68 93h5v9h-5zm31 0h5v8h-5z"/>
+    <path d="M60 99h17v3h2v12h-2v2H49v-2h-2v-8h3v-3h4v-2h6z"/>
+    <path fill="#315bff" d="M61 102h14v2h1v6H50v-3h3v-2h8z"/>
+    <path fill="#1738c4" d="M70 104h5v6h-9v-2h4z"/>
+    <path fill="#fffdf2" d="M50 110h26v3H50zm6-4h5v2h-5zm7-3h3v2h-3z"/>
+    <path d="M95 99h17v2h4v2h4v3h3v8h-2v2H94v-2h-2v-12h3z"/>
+    <path fill="#315bff" d="M96 102h14v2h5v2h3v2h2v2H95v-6h1z"/>
+    <path fill="#1738c4" d="M96 104h5v4h4v2H95v-4h1z"/>
+    <path fill="#fffdf2" d="M95 110h25v3H95zm14-4h5v2h-5zm-5-3h3v2h-3z"/>
+    <!-- Raised arm and glove -->
+    <path d="M30 58h10v8h5v3h11v10H42v-2h-6v-3h-4v-6h-2z"/>
+    <path fill="#9ba9cd" d="M33 62h4v6h4v3h13v5H43v-2h-5v-3h-3v-5h-2z"/>
+    <path d="M18 48h3v-3h5v-3h6v2h5v3h3v6h2v-2h4v2h2v6h-2v3h-3v3H29v-2h-4v-3h-3v-4h-2v-3h-2z"/>
+    <path fill="#315bff" d="M21 50h3v-3h2v5h2v-7h2v6h2v-5h3v6h2v-3h1v8h4v-2h3v4h-2v2h-4v1h-9v-2h-3v-2h-2v-4h-2v-2h-2z"/>
+    <path fill="#8aadff" d="M24 48h2v4h-2zm5 5h7v2h-7zm-1-8h2v4h-2z"/>
+    <path fill="#1938c7" d="M30 59h8v-2h4v2h-2v3H30z"/>
+    <path fill="#3057ff" d="M12 55h5v2h-5zm1-14h3v2h3v2h-4v-2h-2zm26-1h2v-4h2v5h-2v2h-2z"/>
+    <!-- Case, side panel, bright bevel -->
+    <path d="M57 27h55v2h5v2h4v3h3v53h-3v3h-5v2h-6v2H56v-2h-4v-3h-2V32h2v-3h5z"/>
+    <path fill="#97a6cc" d="M102 30h9v2h5v2h4v3h1v48h-3v2h-4v2h-12z"/>
+    <path fill="#cad5ec" d="M101 30h10v2h5v2h3v2h-18zm11 8h4v34h-4z"/>
+    <path d="M113 39h2v13h-2zm4 1h2v12h-2z"/>
+    <path fill="#fffdf2" d="M57 30h46v2h4v3h2v51h-2v3h-4v2H57v-2h-3v-2h-1V34h2v-2h2z"/>
+    <path fill="#dce4f4" d="M103 32h4v3h2v51h-2v3h-4v2H57v-2h-3v-3h46v-2h3z"/>
+    <path fill="#a0aed0" d="M106 35h3v51h-2v3h-4v2H57v-2h44v-2h3v-3h2z"/>
+    <path d="M109 34h3v55h-3z"/>
+    <!-- Display and face -->
+    <path d="M61 36h38v2h3v3h2v26h-2v3h-3v2H61v-2h-3v-3h-2V41h2v-3h3z"/>
+    <path fill="#1739c9" d="M62 39h36v2h2v2h1v23h-2v2h-2v1H62v-1h-2v-2h-1V42h3z"/>
+    <path fill="#2a55ff" d="M64 41h32v2h3v22h-2v2H62v-2h-2V44h2v-2h2z"/>
+    <path fill="#698eff" d="M64 42h9v2h-8v2h-2v4h-2v-5h2v-2h1zm12 0h3v2h-3z"/>
+    <path fill="#fff" d="M69 48h5v10h-5zm17 0h5v10h-5zm-11 11h3v2h4v-2h3v3h-2v2h-6v-2h-2z"/>
+    <path fill="#96c6ff" d="M64 58h5v2h-5zm27 0h5v2h-5z"/>
+    <path d="M59 77h7v6h-7zm18 0h23v4H77z"/>
+    <path fill="#315aff" d="M60 78h5v4h-5z"/>
+    <path fill="#acbade" d="M97 82h3v1h-3z"/>
+    <!-- Relaxed glove -->
+    <path d="M114 65h7v2h4v3h3v6h2v11h-2v4h-3v2h-11v-2h-3v-3h-2v-8h2v-3h5v-2h-2z"/>
+    <path fill="#99abd2" d="M117 68h3v2h3v3h2v4h-6v-5h-2z"/>
+    <path fill="#315aff" d="M115 79h10v2h2v5h-2v3h-3v1h-6v-2h-3v-7h2z"/>
+    <path fill="#8aadff" d="M115 80h7v2h-6v3h-3v-3h2z"/>
+    <path fill="#1739c9" d="M123 83h4v4h-2v2h-3v1h-5v-2h4v-2h2z"/>
+    <path d="M117 86h2v4h-2z"/>
+  </g>
+</svg>
