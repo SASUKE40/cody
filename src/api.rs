@@ -3,6 +3,32 @@
 use serde_json::Value;
 use std::time::Duration;
 use ureq::Agent;
+use ureq::tls::{PemItem, RootCerts, TlsConfig};
+
+/// Trust roots: the PEM bundle in `SSL_CERT_FILE` when set (sandboxes that intercept TLS,
+/// such as Runta, point it at a bundle holding their CA), otherwise Mozilla's roots.
+fn root_certs() -> RootCerts {
+    let Some(path) = std::env::var_os("SSL_CERT_FILE") else {
+        return RootCerts::WebPki;
+    };
+    let certs: Vec<_> = match std::fs::read(&path) {
+        Ok(pem) => ureq::tls::parse_pem(&pem)
+            .filter_map(|item| match item {
+                Ok(PemItem::Certificate(c)) => Some(c),
+                _ => None,
+            })
+            .collect(),
+        Err(e) => {
+            eprintln!("[cody] ignoring SSL_CERT_FILE {}: {e}", path.to_string_lossy());
+            Vec::new()
+        }
+    };
+    if certs.is_empty() {
+        RootCerts::WebPki
+    } else {
+        RootCerts::new_with_certs(&certs)
+    }
+}
 
 pub struct Client {
     agent: Agent,
@@ -25,6 +51,7 @@ impl Client {
             return Err("set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN)".into());
         };
         let agent: Agent = Agent::config_builder()
+            .tls_config(TlsConfig::builder().root_certs(root_certs()).build())
             .timeout_global(Some(Duration::from_secs(20 * 60)))
             .http_status_as_error(false)
             .build()
