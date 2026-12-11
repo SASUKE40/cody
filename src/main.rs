@@ -2,6 +2,8 @@
 
 mod api;
 mod atif;
+mod chat;
+mod provider;
 mod python;
 
 use serde_json::{json, Value};
@@ -14,15 +16,16 @@ Tool: code.
 
 After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.";
 
-const BETAS: &[&str] = &["thinking-binding-controls-2026-08-01", "server-side-fallback-2026-07-01"];
 const OUTPUT_LIMIT: usize = 50_000;
 const OUTPUT_KEEP: usize = 20_000;
 
 struct Args {
     task: String,
-    model: String,
+    provider: Option<String>,
+    model: Option<String>,
+    base_url: Option<String>,
     effort: String,
-    max_tokens: u64,
+    max_tokens: Option<u64>,
     max_turns: Option<u64>,
     code_timeout: u64,
     state_dir: PathBuf,
@@ -33,23 +36,31 @@ struct Args {
 const USAGE: &str = "usage: cody [options] <task> | cody [options] --task-file <path>
 
 options:
-  --model <id>          model (default claude-opus-5-5)
-  --effort <level>      low|medium|high|xhigh|max (default high)
-  --max-tokens <n>      max output tokens per turn (default 32000)
+  --providers           list providers, key names and default models
+  --provider <name>     select a provider (or set CODY_PROVIDER)
+  --model <id>          model ID or provider/model (or set CODY_MODEL)
+  --base-url <url>      custom Chat Completions API base including version (CODY_BASE_URL)
+  --effort <level>      Anthropic only, low|medium|high|xhigh|max (default high)
+  --max-tokens <n>      output limit per turn (Anthropic 32000, others use provider default)
   --max-turns <n>       stop after n turns (default: no limit)
   --code-timeout <s>    per-call timeout for the code tool (default 1800)
   --state-dir <dir>     where context.json, trajectory.json (ATIF), trajectory.jsonl and summary.json go (default .cody)
   --python <bin>        Python interpreter (default python3)
-  --no-fallbacks        don't send server-side refusal fallbacks
+  --no-fallbacks        disable Anthropic server-side refusal fallbacks
 
-env: ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, optional ANTHROPIC_BASE_URL";
+examples:
+  cody --provider gemini 'explain this project'
+  cody --model ollama/qwen3 'run the tests'
+  cody --base-url http://localhost:4000/v1 --model my-model 'review my changes'";
 
 fn parse_args() -> Result<Args, String> {
     let mut a = Args {
         task: String::new(),
-        model: "claude-opus-5-5".into(),
+        provider: None,
+        model: None,
+        base_url: None,
         effort: "high".into(),
-        max_tokens: 32_000,
+        max_tokens: None,
         max_turns: None,
         code_timeout: 1800,
         state_dir: PathBuf::from(".cody"),
@@ -61,14 +72,23 @@ fn parse_args() -> Result<Args, String> {
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
-            "-h" | "--help" => return Err(String::new()),
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            "--providers" => {
+                provider::list();
+                std::process::exit(0);
+            }
             "-V" | "--version" => {
                 println!("cody {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
-            "--model" => a.model = val(&arg)?,
+            "--provider" => a.provider = Some(val(&arg)?),
+            "--model" => a.model = Some(val(&arg)?),
+            "--base-url" => a.base_url = Some(val(&arg)?),
             "--effort" => a.effort = val(&arg)?,
-            "--max-tokens" => a.max_tokens = val(&arg)?.parse().map_err(|e| format!("--max-tokens: {e}"))?,
+            "--max-tokens" => a.max_tokens = Some(val(&arg)?.parse().map_err(|e| format!("--max-tokens: {e}"))?),
             "--max-turns" => a.max_turns = Some(val(&arg)?.parse().map_err(|e| format!("--max-turns: {e}"))?),
             "--code-timeout" => a.code_timeout = val(&arg)?.parse().map_err(|e| format!("--code-timeout: {e}"))?,
             "--state-dir" => a.state_dir = val(&arg)?.into(),
@@ -181,7 +201,7 @@ fn tool_def(timeout: u64) -> Value {
 Everything written to stdout/stderr, including by subprocesses, is returned; if the last statement is an expression, its repr is printed. \
 Use it for everything: shell commands (via subprocess), reading and writing files, and managing your own context.
 
-Context: the variable `context_path` names a JSON file holding the conversation's messages array exactly as the API receives it, \
+Context: the variable `context_path` names a JSON file holding the conversation as user and assistant messages in Cody's content-block format, \
 up to but not including your current turn. Overwrite that file with a new array to replace what you will see from the next turn on, \
 for example to summarize old turns and free context. The array must start and end with a user message, and every tool_use must keep its tool_result. \
 Your current turn and the results of this call are appended after it.
@@ -266,10 +286,7 @@ fn main() {
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
-            if !e.is_empty() {
-                eprintln!("cody: {e}\n");
-            }
-            eprintln!("{USAGE}");
+            eprintln!("cody: {e}\n\n{USAGE}");
             std::process::exit(2);
         }
     };
@@ -278,6 +295,17 @@ fn main() {
 
 fn run(args: Args) -> i32 {
     let start = Instant::now();
+    let provider = match provider::Provider::resolve(args.provider, args.model, args.base_url) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("cody: {e}");
+            return 2;
+        }
+    };
+    let client = api::Client::new(provider, args.fallbacks);
+    let model = &client.provider.model;
+    let anthropic = client.provider.anthropic();
+    let effort = anthropic.then_some(args.effort.as_str());
     if let Err(e) = std::fs::create_dir_all(&args.state_dir) {
         eprintln!("cody: {}: {e}", args.state_dir.display());
         return 1;
@@ -285,14 +313,6 @@ fn run(args: Args) -> i32 {
     let state_dir = std::fs::canonicalize(&args.state_dir).unwrap_or(args.state_dir.clone());
     let context_path = state_dir.join("context.json");
     let trajectory = state_dir.join("trajectory.jsonl");
-    let betas: Vec<&str> = BETAS.iter().copied().filter(|b| args.fallbacks || !b.starts_with("server-side-fallback")).collect();
-    let client = match api::Client::from_env(&betas) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("cody: {e}");
-            return 1;
-        }
-    };
     let mut py = match python::Python::new(args.python.clone(), &state_dir, context_path.clone(), Duration::from_secs(args.code_timeout)) {
         Ok(p) => p,
         Err(e) => {
@@ -300,13 +320,13 @@ fn run(args: Args) -> i32 {
             return 1;
         }
     };
-    let price = pricing(&args.model);
+    let price = if anthropic { pricing(model) } else { None };
     let tools = json!([tool_def(args.code_timeout)]);
     let mut totals = Totals::default();
     let mut messages: Vec<Value> = vec![json!({"role": "user", "content": [{"type": "text", "text": args.task}]})];
-    append_jsonl(&trajectory, &json!({"type": "task", "task": args.task, "model": args.model, "effort": args.effort}));
+    append_jsonl(&trajectory, &json!({"type": "task", "task": args.task, "provider": client.provider.name, "model": model, "effort": effort}));
     let priced = price.is_some();
-    let mut atif = atif::Trajectory::new(state_dir.join("trajectory.json"), &args.model, &args.effort, &tools);
+    let mut atif = atif::Trajectory::new(state_dir.join("trajectory.json"), model, effort, &tools);
     atif.push("system", json!({"message": SYSTEM_PROMPT}));
     atif.push("user", json!({"message": args.task}));
     atif.save();
@@ -337,20 +357,7 @@ fn run(args: Args) -> i32 {
             return 3;
         }
         turn += 1;
-        let mut body = json!({
-            "model": args.model,
-            "max_tokens": args.max_tokens,
-            "system": [{"type": "text", "text": SYSTEM_PROMPT}],
-            "tools": tools,
-            "messages": messages,
-            "thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}},
-            "output_config": {"effort": args.effort},
-            "cache_control": {"type": "ephemeral"},
-        });
-        if args.fallbacks {
-            body["fallbacks"] = json!("default");
-        }
-        let resp = match client.create(&body) {
+        let resp = match client.create(SYSTEM_PROMPT, &messages, &tools, args.max_tokens, effort) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("cody: API error: {e}");
@@ -377,7 +384,7 @@ fn run(args: Args) -> i32 {
             .collect();
         let mut step = json!({
             "model_name": resp["model"],
-            "reasoning_effort": args.effort,
+            "reasoning_effort": effort,
             "message": text,
             "reasoning_content": if thinking.is_empty() { Value::Null } else { json!(thinking.join("\n")) },
             "metrics": atif::step_metrics(&resp["usage"], call_cost),
@@ -400,7 +407,7 @@ fn run(args: Args) -> i32 {
             if !kept.iter().any(|b| b["type"] == "text") {
                 kept.push(json!({"type": "text", "text": "[cut off]"}));
             }
-            let note = format!("Your last reply hit max_tokens ({}) and was cut off; no tool call was run.", args.max_tokens);
+            let note = "Your last reply hit the output token limit and was cut off; no tool call was run.";
             messages.push(json!({"role": "assistant", "content": kept}));
             messages.push(json!({"role": "user", "content": [
                 {"type": "text", "text": note},

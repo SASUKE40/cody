@@ -32,18 +32,35 @@ from harbor.models.trajectories import Trajectory
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_BINARY = REPO / "target" / "x86_64-unknown-linux-musl" / "release" / "cody"
 REMOTE_BINARY = "/installed-agent/cody"
-FORWARDED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
-# Hosts that reserve the ANTHROPIC_* names (e.g. Claude Code cloud environments)
-# can pass Cody's credentials as CODY_ANTHROPIC_*; those win over the plain names.
-OVERRIDE_PREFIX = "CODY_"
+# Only forward the chosen provider's settings into the task container.
+HOSTED = {
+    "anthropic", "openai", "gemini", "deepseek", "mistral", "groq", "xai",
+    "openrouter", "together", "fireworks", "cerebras", "moonshot", "zai",
+}
 
 
-def forwarded_env() -> dict[str, str]:
+def forwarded_env(provider: str, extra: dict[str, str]) -> dict[str, str]:
+    if provider not in HOSTED | {"ollama", "lmstudio", "custom"}:
+        raise ValueError(f"Unknown provider {provider!r}. See cody --providers.")
+    prefix = "CODY" if provider == "custom" else provider.upper()
+    key = f"{prefix}_API_KEY"
+    base = f"{prefix}_BASE_URL"
+    names = [key, base]
+    if provider == "anthropic":
+        names.append("ANTHROPIC_AUTH_TOKEN")
     env = {}
-    for name in FORWARDED_ENV:
-        value = os.environ.get(OVERRIDE_PREFIX + name) or os.environ.get(name)
+    for name in names:
+        # Some hosts reserve provider variable names. Prefer CODY_ overrides.
+        override = os.environ.get("CODY_" + name) if prefix != "CODY" else None
+        value = override or os.environ.get(name)
         if value:
             env[name] = value
+    env.update(extra)
+    if provider in HOSTED and not env.get(key):
+        if provider != "anthropic" or not env.get("ANTHROPIC_AUTH_TOKEN"):
+            raise RuntimeError(f"Set {key} or CODY_{key} for Cody.")
+    if provider == "custom" and not env.get(base):
+        raise RuntimeError("Set CODY_BASE_URL for the custom endpoint.")
     return env
 
 
@@ -90,11 +107,6 @@ class Cody(BaseInstalledAgent):
         await environment.upload_file(binary, REMOTE_BINARY)
         await self.exec_as_root(environment, command=f"chmod 755 {REMOTE_BINARY}")
 
-    def _model(self) -> str | None:
-        if not self.model_name:
-            return None
-        return self.model_name.split("/", 1)[-1]
-
     @override
     @with_prompt_template
     async def run(
@@ -103,16 +115,15 @@ class Cody(BaseInstalledAgent):
         environment: BaseEnvironment,
         context: AgentContext,
     ) -> None:
-        env = forwarded_env()
-        env.update(self._extra_env)
-        if not ("ANTHROPIC_API_KEY" in env or "ANTHROPIC_AUTH_TOKEN" in env):
-            raise RuntimeError(
-                "Set ANTHROPIC_API_KEY or CODY_ANTHROPIC_API_KEY (or the AUTH_TOKEN variants) for Cody."
-            )
+        provider, sep, model = (self.model_name or "").partition("/")
+        if not sep:
+            provider, model = "anthropic", provider
+        provider = provider.lower()
+        env = forwarded_env(provider, self._extra_env)
 
         log_dir = self.environment_logs_dir.as_posix()
-        flags = [f"--state-dir {shlex.quote(log_dir)}"]
-        if model := self._model():
+        flags = [f"--state-dir {shlex.quote(log_dir)}", f"--provider {shlex.quote(provider)}"]
+        if model:
             flags.append(f"--model {shlex.quote(model)}")
         if extra := self.build_cli_flags():
             flags.append(extra)

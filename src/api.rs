@@ -1,6 +1,7 @@
-//! Minimal Messages API client over raw HTTP (there is no official Rust SDK).
+//! Provider API client over HTTP.
 
-use serde_json::Value;
+use crate::{chat, provider::Provider};
+use serde_json::{Value, json};
 use std::time::Duration;
 use ureq::Agent;
 use ureq::tls::{PemItem, RootCerts, TlsConfig};
@@ -30,42 +31,63 @@ fn root_certs() -> RootCerts {
     }
 }
 
+const BETAS: &[&str] = &["thinking-binding-controls-2026-08-01", "server-side-fallback-2026-07-01"];
+
 pub struct Client {
     agent: Agent,
-    url: String,
-    auth: (&'static str, String),
+    pub provider: Provider,
+    fallbacks: bool,
     betas: String,
 }
 
 impl Client {
-    pub fn from_env(betas: &[&str]) -> Result<Self, String> {
+    pub fn new(provider: Provider, fallbacks: bool) -> Self {
         // ring instead of aws-lc so the binary builds statically for musl without a C toolchain for it.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let base = std::env::var("ANTHROPIC_BASE_URL").unwrap_or_else(|_| "https://api.anthropic.com".into());
-        let auth = if let Ok(k) = std::env::var("ANTHROPIC_API_KEY") {
-            ("x-api-key", k)
-        } else if let Ok(t) = std::env::var("ANTHROPIC_AUTH_TOKEN") {
-            ("authorization", format!("Bearer {t}"))
-        } else {
-            return Err("set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN)".into());
-        };
         let agent: Agent = Agent::config_builder()
             .tls_config(TlsConfig::builder().root_certs(root_certs()).build())
             .timeout_global(Some(Duration::from_secs(20 * 60)))
+            .max_redirects(0)
             .http_status_as_error(false)
             .build()
             .into();
-        Ok(Self {
-            agent,
-            url: format!("{}/v1/messages", base.trim_end_matches('/')),
-            auth,
-            betas: betas.join(","),
-        })
+        let betas: Vec<_> = BETAS.iter().copied().filter(|b| fallbacks || !b.starts_with("server-side-fallback")).collect();
+        Self { agent, provider, fallbacks, betas: betas.join(",") }
     }
 
-    /// POST /v1/messages, retrying rate limits, overloads, 5xx and transport errors.
-    pub fn create(&self, body: &Value) -> Result<Value, String> {
+    pub fn create(&self, system: &str, history: &[Value], tools: &Value, max_tokens: Option<u64>, effort: Option<&str>) -> Result<Value, String> {
+        let model = &self.provider.model;
+        if self.provider.anthropic() {
+            let mut body = json!({
+                "model": model,
+                "max_tokens": max_tokens.unwrap_or(32_000),
+                "system": [{"type": "text", "text": system}],
+                "tools": tools,
+                "messages": history,
+                "thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}},
+                "output_config": {"effort": effort},
+                "cache_control": {"type": "ephemeral"},
+            });
+            if self.fallbacks {
+                body["fallbacks"] = json!("default");
+            }
+            return self.post(&body);
+        }
+        let mut body = json!({
+            "model": model,
+            "tools": chat::tools(tools),
+            "messages": chat::messages(system, history),
+        });
+        if let Some(limit) = max_tokens {
+            let field = if self.provider.name == "openai" { "max_completion_tokens" } else { "max_tokens" };
+            body[field] = json!(limit);
+        }
+        chat::response(self.post(&body)?)
+    }
+
+    /// Retry rate limits, overloads, 5xx and transport errors.
+    fn post(&self, body: &Value) -> Result<Value, String> {
         let mut last_err = String::new();
         for attempt in 0..8u32 {
             if attempt > 0 {
@@ -75,12 +97,16 @@ impl Client {
             }
             let mut req = self
                 .agent
-                .post(&self.url)
-                .header(self.auth.0, &self.auth.1)
-                .header("anthropic-version", "2026-10-21")
+                .post(&self.provider.url)
                 .header("content-type", "application/json");
-            if !self.betas.is_empty() {
-                req = req.header("anthropic-beta", &self.betas);
+            if let Some((name, value)) = &self.provider.auth {
+                req = req.header(*name, value);
+            }
+            if self.provider.anthropic() {
+                req = req.header("anthropic-version", "2026-10-21");
+                if !self.betas.is_empty() {
+                    req = req.header("anthropic-beta", &self.betas);
+                }
             }
             let mut resp = match req.send_json(body) {
                 Ok(r) => r,

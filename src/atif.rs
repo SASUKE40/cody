@@ -27,14 +27,8 @@ pub struct Totals {
 }
 
 impl Trajectory {
-    pub fn new(path: PathBuf, model: &str, effort: &str, tools: &Value) -> Self {
-        // ATIF tool definitions follow OpenAI's function-calling schema.
-        let tool_definitions: Vec<Value> = tools
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|t| json!({"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}))
-            .collect();
+    pub fn new(path: PathBuf, model: &str, effort: Option<&str>, tools: &Value) -> Self {
+        let tool_definitions = crate::chat::tools(tools);
         let root = json!({
             "schema_version": SCHEMA_VERSION,
             "session_id": uuid4(),
