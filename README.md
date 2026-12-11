@@ -50,7 +50,7 @@ ATTEMPTS=10 eval/run.sh --ak effort=xhigh
 
 ## Compare
 
-The job `eval/compare/fix-git-opus-5-5.yaml` runs Cody, claude-code, pi, opencode-v2, openhands-sdk and grok-build on `fix-git`. All agents use Claude Opus 5.5.
+The job `eval/compare/fix-git-opus-5-5.yaml` runs 8 agents on `fix-git`: Cody, claude-code, pi, opencode-v2, openhands-sdk, grok-build, codex and DeepSeek Harness. All agents use Claude Opus 5.5.
 
 ```sh
 export RUNTA_TOKEN=... ANTHROPIC_API_KEY=...
@@ -58,8 +58,8 @@ eval/compare/run.sh
 ```
 
 - Use openhands-sdk. The openhands agent sends `temperature`, and Opus 5.5 rejects it.
-- codex needs `OPENAI_API_KEY`.
-- `eval/compare/dsh_harbor.py` runs DeepSeek Harness. It needs `DEEPSEEK_API_KEY`.
+- codex uses only the OpenAI Responses API. `eval/compare/codex_claude.py` starts a LiteLLM proxy in the task container. The proxy sends the requests to Claude.
+- `eval/compare/dsh_harbor.py` runs DeepSeek Harness. It uses Claude through the pi-ai plugin of the harness.
 
 ## Test
 
