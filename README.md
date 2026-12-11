@@ -1,4 +1,4 @@
-# Cody
+# <img src="docs/assets/logo.svg" width="40" height="40" alt="" align="top"> Cody
 
 [![Latest release](https://img.shields.io/github/v/release/SASUKE40/cody?color=3155ed)](https://github.com/SASUKE40/cody/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-edition_2024-995231?logo=rust)](Cargo.toml)
