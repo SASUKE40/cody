@@ -18,11 +18,13 @@ export ANTHROPIC_API_KEY=...
 
 Options: `--model` (default `claude-opus-5-5`), `--effort` (default `high`), `--max-tokens`, `--max-turns`, `--code-timeout`, `--state-dir`, `--python`, `--no-fallbacks`. Run `cody --help` for details.
 
-The state directory holds `context.json`, `trajectory.jsonl` (every API response and tool result), `summary.json` (tokens, cost, turns, exit reason) and any clipped long outputs.
+The state directory holds `context.json`, `trajectory.json` (the run in [ATIF](https://docs.harborframework.com/agents/atif), Harbor's trajectory format), `trajectory.jsonl` (every raw API response and tool result), `summary.json` (tokens, cost, turns, exit reason) and any clipped long outputs.
+
+`trajectory.json` is ATIF-v1.8 and is rewritten after every step, so a run that is killed still leaves a valid trajectory. It starts with the system prompt and the task, then has one agent step per API call: the reply text, thinking (when the API returns it), the `code` calls, their results plus the status line as the observation, and per-call tokens and cost. `final_metrics` holds the running totals.
 
 ## Evaluating with Harbor
 
-`eval/cody_harbor.py` is a Harbor agent: it uploads a static Linux build of Cody into the task container, installs `python3` if missing, and runs Cody with the task instruction. Cody's state directory is Harbor's agent log directory, so each trial keeps its trajectory, and Harbor gets tokens and cost from `summary.json`.
+`eval/cody_harbor.py` is a Harbor agent: it uploads a static Linux build of Cody into the task container, installs `python3` if missing, and runs Cody with the task instruction. Cody's state directory is Harbor's agent log directory, so each trial keeps its trajectory. The adapter declares ATIF support, so Harbor and the hub read `agent/trajectory.json`, and Harbor takes tokens and cost from its `final_metrics`.
 
 ```sh
 export ANTHROPIC_API_KEY=...

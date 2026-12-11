@@ -122,6 +122,37 @@ print("had", len(msgs), "messages")
     let summary: Value = serde_json::from_str(&std::fs::read_to_string(format!("{state}/summary.json")).unwrap()).unwrap();
     assert_eq!(summary["exit_reason"], "done");
     assert_eq!(summary["turns"], 6);
+
+    // ATIF trajectory: system prompt, task, then one agent step per API call.
+    let t: Value = serde_json::from_str(&std::fs::read_to_string(format!("{state}/trajectory.json")).unwrap()).unwrap();
+    assert_eq!(t["schema_version"], "ATIF-v1.8");
+    assert_eq!(t["agent"]["name"], "cody");
+    assert_eq!(t["agent"]["tool_definitions"][0]["function"]["name"], "code");
+    let steps = t["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 8);
+    for (i, s) in steps.iter().enumerate() {
+        assert_eq!(s["step_id"], i + 1);
+    }
+    assert_eq!(steps[0]["source"], "system");
+    assert_eq!(steps[1]["source"], "user");
+    assert_eq!(steps[1]["message"], "do the thing");
+    let s2 = &steps[2];
+    assert_eq!(s2["source"], "agent");
+    assert_eq!(s2["tool_calls"][0]["tool_call_id"], "t1");
+    assert_eq!(s2["tool_calls"][0]["arguments"]["code"], "print(1 + 1)\nx = 5");
+    assert_eq!(s2["observation"]["results"][0]["source_call_id"], "t1");
+    assert_eq!(s2["observation"]["results"][0]["content"], "2\n");
+    assert!(s2["observation"]["results"][1]["content"].as_str().unwrap().starts_with("[turn 1 |"));
+    assert_eq!(s2["metrics"]["prompt_tokens"], 1110);
+    assert_eq!(s2["metrics"]["cached_tokens"], 1000);
+    assert_eq!(steps[3]["extra"]["context_replaced"]["messages_after"], 1);
+    assert_eq!(steps[5]["observation"]["results"][0]["extra"]["is_error"], true);
+    assert_eq!(steps[7]["message"], "All done.");
+    assert!(steps[7].get("observation").is_none());
+    let fm = &t["final_metrics"];
+    assert_eq!(fm["total_steps"], 8);
+    assert_eq!(fm["total_completion_tokens"], 5 * 50 + 5);
+    assert_eq!(fm["extra"]["exit_reason"], "done");
 }
 
 fn tempdir() -> String {

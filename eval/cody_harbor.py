@@ -9,7 +9,9 @@ Run from the repository root:
 The adapter uploads a static Linux build of Cody (see README) into the task
 container, makes sure python3 is there, and runs Cody on the task instruction.
 Cody's state directory is Harbor's agent log directory, so context.json,
-trajectory.jsonl and summary.json come back with the trial.
+trajectory.json (ATIF), trajectory.jsonl and summary.json come back with the
+trial. Cody writes trajectory.json itself after every step, so Harbor and the
+hub show the trajectory even when a trial is cut off by its timeout.
 """
 
 import json
@@ -20,10 +22,12 @@ from typing import Annotated, override
 
 from pydantic import Field
 
+from harbor.agents.capabilities import AgentCapabilities
 from harbor.agents.installed.base import BaseInstalledAgent, with_prompt_template
 from harbor.agents.options import Cli, InstalledAgentOptions
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
+from harbor.models.trajectories import Trajectory
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_BINARY = REPO / "target" / "x86_64-unknown-linux-musl" / "release" / "cody"
@@ -62,6 +66,7 @@ class Cody(BaseInstalledAgent):
     """Minimal Rust harness whose only tool runs Python."""
 
     options_model = CodyOptions
+    capabilities = AgentCapabilities(atif=True)
 
     @staticmethod
     @override
@@ -124,21 +129,43 @@ class Cody(BaseInstalledAgent):
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
+        """Usage from the ATIF trajectory; it has running totals even if Cody was killed."""
+        trajectory = self._trajectory()
         summary_path = self.logs_dir / "summary.json"
-        if not summary_path.is_file():
+        summary = json.loads(summary_path.read_text()) if summary_path.is_file() else {}
+        metrics = trajectory.final_metrics if trajectory else None
+        if metrics is not None:
+            context.n_input_tokens = metrics.total_prompt_tokens or 0
+            context.n_cache_tokens = metrics.total_cached_tokens or 0
+            context.n_output_tokens = metrics.total_completion_tokens or 0
+            context.cost_usd = metrics.total_cost_usd
+            extra = metrics.extra or {}
+        elif summary:
+            cache_read = summary.get("cache_read_input_tokens", 0)
+            context.n_input_tokens = (
+                summary.get("input_tokens", 0)
+                + cache_read
+                + summary.get("cache_creation_input_tokens", 0)
+            )
+            context.n_cache_tokens = cache_read
+            context.n_output_tokens = summary.get("output_tokens", 0)
+            context.cost_usd = summary.get("cost_usd")
+            extra = summary
+        else:
             return
-        summary = json.loads(summary_path.read_text())
-        cache_read = summary.get("cache_read_input_tokens", 0)
-        context.n_input_tokens = (
-            summary.get("input_tokens", 0)
-            + cache_read
-            + summary.get("cache_creation_input_tokens", 0)
-        )
-        context.n_cache_tokens = cache_read
-        context.n_output_tokens = summary.get("output_tokens", 0)
-        context.cost_usd = summary.get("cost_usd")
         context.metadata = {
-            "turns": summary.get("turns"),
-            "exit_reason": summary.get("exit_reason"),
-            "elapsed_secs": summary.get("elapsed_secs"),
+            "turns": extra.get("turns"),
+            # Missing exit_reason with a trajectory means Cody never finished (e.g. timeout).
+            "exit_reason": summary.get("exit_reason") or extra.get("exit_reason"),
+            "elapsed_secs": summary.get("elapsed_secs") or extra.get("elapsed_secs"),
         }
+
+    def _trajectory(self) -> Trajectory | None:
+        path = self.logs_dir / "trajectory.json"
+        if not path.is_file():
+            return None
+        try:
+            return Trajectory.model_validate_json(path.read_text())
+        except ValueError as exc:
+            self.logger.warning(f"{path} is not a valid ATIF trajectory: {exc}")
+            return None
