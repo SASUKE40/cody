@@ -1,6 +1,7 @@
 //! Cody: a minimal coding-agent harness. One loop, one tool (`code`, persistent Python).
 
 mod api;
+mod atif;
 mod python;
 
 use serde_json::{json, Value};
@@ -37,7 +38,7 @@ options:
   --max-tokens <n>      max output tokens per turn (default 32000)
   --max-turns <n>       stop after n turns (default: no limit)
   --code-timeout <s>    per-call timeout for the code tool (default 1800)
-  --state-dir <dir>     where context.json, trajectory.jsonl and summary.json go (default .cody)
+  --state-dir <dir>     where context.json, trajectory.json (ATIF), trajectory.jsonl and summary.json go (default .cody)
   --python <bin>        Python interpreter (default python3)
   --no-fallbacks        don't send server-side refusal fallbacks
 
@@ -112,7 +113,8 @@ struct Totals {
 }
 
 impl Totals {
-    fn add(&mut self, usage: &Value, price: Option<(f64, f64, f64, f64)>) {
+    /// Add one call's usage; returns that call's cost when the model is priced.
+    fn add(&mut self, usage: &Value, price: Option<(f64, f64, f64, f64)>) -> Option<f64> {
         let n = |k: &str| usage[k].as_u64().unwrap_or(0);
         let (i, o, w, r) = (n("input_tokens"), n("output_tokens"), n("cache_creation_input_tokens"), n("cache_read_input_tokens"));
         self.input += i;
@@ -120,8 +122,19 @@ impl Totals {
         self.cache_write += w;
         self.cache_read += r;
         self.context = i + w + r + o;
-        if let Some((pi, po, pw, pr)) = price {
-            self.cost += (i as f64 * pi + o as f64 * po + w as f64 * pw + r as f64 * pr) / 1e6;
+        let (pi, po, pw, pr) = price?;
+        let cost = (i as f64 * pi + o as f64 * po + w as f64 * pw + r as f64 * pr) / 1e6;
+        self.cost += cost;
+        Some(cost)
+    }
+
+    fn atif(&self, priced: bool) -> atif::Totals {
+        atif::Totals {
+            input: self.input,
+            output: self.output,
+            cache_write: self.cache_write,
+            cache_read: self.cache_read,
+            cost: priced.then_some(self.cost),
         }
     }
 }
@@ -292,8 +305,16 @@ fn run(args: Args) -> i32 {
     let mut totals = Totals::default();
     let mut messages: Vec<Value> = vec![json!({"role": "user", "content": [{"type": "text", "text": args.task}]})];
     append_jsonl(&trajectory, &json!({"type": "task", "task": args.task, "model": args.model, "effort": args.effort}));
+    let priced = price.is_some();
+    let mut atif = atif::Trajectory::new(state_dir.join("trajectory.json"), &args.model, &args.effort, &tools);
+    atif.push("system", json!({"message": SYSTEM_PROMPT}));
+    atif.push("user", json!({"message": args.task}));
+    atif.save();
 
-    let finish = |reason: &str, turn: u64, totals: &Totals, final_text: &str| {
+    let finish = |atif: &mut atif::Trajectory, reason: &str, turn: u64, totals: &Totals, final_text: &str| {
+        let elapsed_secs = start.elapsed().as_secs_f64();
+        atif.set_totals(&totals.atif(priced), json!({"turns": turn, "exit_reason": reason, "elapsed_secs": elapsed_secs}));
+        atif.save();
         let summary = json!({
             "exit_reason": reason,
             "turns": turn,
@@ -302,7 +323,7 @@ fn run(args: Args) -> i32 {
             "cache_creation_input_tokens": totals.cache_write,
             "output_tokens": totals.output,
             "cost_usd": if price.is_some() { json!(totals.cost) } else { Value::Null },
-            "elapsed_secs": start.elapsed().as_secs_f64(),
+            "elapsed_secs": elapsed_secs,
             "final_message": final_text,
         });
         let _ = std::fs::write(state_dir.join("summary.json"), serde_json::to_string_pretty(&summary).unwrap());
@@ -312,7 +333,7 @@ fn run(args: Args) -> i32 {
     let mut turn = 0u64;
     loop {
         if args.max_turns.is_some_and(|m| turn >= m) {
-            finish("max_turns", turn, &totals, "");
+            finish(&mut atif, "max_turns", turn, &totals, "");
             return 3;
         }
         turn += 1;
@@ -334,11 +355,12 @@ fn run(args: Args) -> i32 {
             Err(e) => {
                 eprintln!("cody: API error: {e}");
                 append_jsonl(&trajectory, &json!({"type": "error", "turn": turn, "error": e}));
-                finish("api_error", turn, &totals, "");
+                atif.push("system", json!({"message": format!("API error: {e}")}));
+                finish(&mut atif, "api_error", turn, &totals, "");
                 return 1;
             }
         };
-        totals.add(&resp["usage"], price);
+        let call_cost = totals.add(&resp["usage"], price);
         append_jsonl(&trajectory, &json!({"type": "response", "turn": turn, "response": resp}));
         let content = resp["content"].as_array().cloned().unwrap_or_default();
         let stop = resp["stop_reason"].as_str().unwrap_or("");
@@ -347,10 +369,27 @@ fn run(args: Args) -> i32 {
             eprintln!("[cody] turn {turn}: {text}");
         }
         let status = status_line(turn, &totals, price.is_some(), start);
+        let thinking: Vec<&str> = content
+            .iter()
+            .filter(|b| b["type"] == "thinking")
+            .filter_map(|b| b["thinking"].as_str())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let mut step = json!({
+            "model_name": resp["model"],
+            "reasoning_effort": args.effort,
+            "message": text,
+            "reasoning_content": if thinking.is_empty() { Value::Null } else { json!(thinking.join("\n")) },
+            "metrics": atif::step_metrics(&resp["usage"], call_cost),
+            "llm_call_count": 1,
+            "extra": {"turn": turn, "message_id": resp["id"], "stop_reason": stop},
+        });
 
         if stop == "refusal" {
             eprintln!("cody: model refused: {}", resp["stop_details"]);
-            finish("refusal", turn, &totals, &text);
+            step["extra"]["stop_details"] = resp["stop_details"].clone();
+            atif.push("agent", step);
+            finish(&mut atif, "refusal", turn, &totals, &text);
             return 1;
         }
         let calls: Vec<Value> = content.iter().filter(|b| b["type"] == "tool_use").cloned().collect();
@@ -361,16 +400,22 @@ fn run(args: Args) -> i32 {
             if !kept.iter().any(|b| b["type"] == "text") {
                 kept.push(json!({"type": "text", "text": "[cut off]"}));
             }
+            let note = format!("Your last reply hit max_tokens ({}) and was cut off; no tool call was run.", args.max_tokens);
             messages.push(json!({"role": "assistant", "content": kept}));
             messages.push(json!({"role": "user", "content": [
-                {"type": "text", "text": format!("Your last reply hit max_tokens ({}) and was cut off; no tool call was run.", args.max_tokens)},
+                {"type": "text", "text": note},
                 {"type": "text", "text": status},
             ]}));
+            step["observation"] = json!({"results": [{"content": note}, {"content": status}]});
+            atif.push("agent", step);
+            atif.set_totals(&totals.atif(priced), json!({"turns": turn}));
+            atif.save();
             continue;
         }
         if calls.is_empty() {
             println!("{text}");
-            finish("done", turn, &totals, &text);
+            atif.push("agent", step);
+            finish(&mut atif, "done", turn, &totals, &text);
             return 0;
         }
 
@@ -399,6 +444,7 @@ fn run(args: Args) -> i32 {
             Ok(after) if after != snapshot => match serde_json::from_str::<Value>(&after).map_err(|e| e.to_string()).and_then(|v| validate_history(&v)) {
                 Ok(new_history) => {
                     append_jsonl(&trajectory, &json!({"type": "context_replaced", "turn": turn, "messages_before": messages.len(), "messages_after": new_history.len()}));
+                    step["extra"]["context_replaced"] = json!({"messages_before": messages.len(), "messages_after": new_history.len()});
                     messages = new_history;
                     notes.push(format!("[context replaced from {}]", context_path.display()));
                 }
@@ -409,6 +455,24 @@ fn run(args: Args) -> i32 {
         }
 
         append_jsonl(&trajectory, &json!({"type": "tool_results", "turn": turn, "results": results}));
+        step["tool_calls"] = calls
+            .iter()
+            .map(|c| {
+                let arguments = if c["input"].is_object() { c["input"].clone() } else { json!({"input": c["input"]}) };
+                json!({"tool_call_id": c["id"], "function_name": c["name"], "arguments": arguments})
+            })
+            .collect();
+        // What the model sees next: each tool result, then the framework's notes and status line.
+        let mut observed: Vec<Value> = results
+            .iter()
+            .map(|r| json!({"source_call_id": r["tool_use_id"], "content": r["content"], "extra": {"is_error": r["is_error"]}}))
+            .collect();
+        observed.extend(notes.iter().chain([&status]).map(|n| json!({"content": n})));
+        step["observation"] = json!({"results": observed});
+        atif.push("agent", step);
+        atif.set_totals(&totals.atif(priced), json!({"turns": turn}));
+        atif.save();
+
         messages.push(json!({"role": "assistant", "content": content}));
         let mut user_content = results;
         for n in notes {
