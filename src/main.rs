@@ -10,13 +10,11 @@ mod preview;
 mod provider;
 mod python;
 mod session;
-mod stages;
 mod stream;
 mod ui;
 
 use cli::{Args, USAGE, parse_args};
 use serde_json::{Value, json};
-use stages::{Run, Stage};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -145,9 +143,7 @@ fn tool_def(timeout: u64) -> Value {
         "description": format!(
     "Run persistent Python 3. Captures stdout, stderr and the last expression's repr. Timeout ({timeout}s) resets Python. \
     Use search(pattern, path='.', limit=10) for up to limit regex matches, read(path, start=1, end=None) for inclusive lines, \
-    edit(path, old, new) for one exact replacement and shell(command, *, check=True, timeout=None) to print output and raise on failure. \
-    quote(source) holds Python without running it. splice(quote('assert ... == ...'), quote('x + 1'), 42) fills ... with code or scalar literals. \
-Use standalone ... for statements. Run explicitly with exec or eval.
+edit(path, old, new) for one exact replacement and shell(command, *, check=True, timeout=None) to print output and raise on failure.
 
 Large or repeated results are abbreviated. Use context_path to inspect omitted text. This JSON file holds prior user and assistant messages \
     as content blocks. Outputs over {OUTPUT_LIMIT} characters include a file reference when saved. \
@@ -265,16 +261,13 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             system.push_str(" Read-only. Report findings without attempting changes.");
         }
     }
-    if args.verify.is_some() {
-        system.push_str("\nA separate verification command runs after your proposed final reply. Repair any check failures reported back to you.");
-    }
     let extensions = args
         .extensions
         .iter()
         .map(|p| std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}")))
         .collect::<Result<Vec<_>, _>>()?;
     let (mut session, provider) = session::Session::open(&mut args)?;
-    let mut client = api::Client::new(provider, args.fallbacks, args.stream, args.rpc);
+    let client = api::Client::new(provider, args.fallbacks, args.stream, args.rpc);
     let model = &client.provider.model;
     let anthropic = client.provider.anthropic();
     let mut effort_mode = client.provider.supports_effort().then_some(args.effort.as_str());
@@ -292,7 +285,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
     let mut py = python::Python::new(execution, Duration::from_secs(args.code_timeout));
     let tools = json!([tool_def(args.code_timeout)]);
     let start = Instant::now();
-    let mut run = Run::default();
+    let mut totals = Totals::default();
     let id = session.id.clone();
     if args.task.is_empty() {
         args.task = session.task.clone();
@@ -308,15 +301,11 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
     atif.push("user", json!({"message": args.task}));
     atif.save();
 
-    let finish = |ui: &mut ui::Ui, atif: &mut atif::Trajectory, reason: &str, turn: u64, run: &mut Run, final_text: &str| {
-        run.end_stage(priced);
-        let totals = &run.total;
+    let finish = |ui: &mut ui::Ui, atif: &mut atif::Trajectory, reason: &str, turn: u64, totals: &Totals, final_text: &str| {
         let elapsed_secs = start.elapsed().as_secs_f64();
-        let mut extra = json!({"turns": turn, "exit_reason": reason, "elapsed_secs": elapsed_secs});
-        run.include_stages(&mut extra, priced);
-        atif.set_totals(&totals.atif(priced), extra);
+        atif.set_totals(&totals.atif(priced), json!({"turns": turn, "exit_reason": reason, "elapsed_secs": elapsed_secs}));
         atif.save();
-        let mut summary = json!({
+        let summary = json!({
             "session_id": id,
             "exit_reason": reason,
             "turns": turn,
@@ -328,7 +317,6 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             "elapsed_secs": elapsed_secs,
             "final_message": final_text,
         });
-        run.include_stages(&mut summary, priced);
         let _ = std::fs::write(state_dir.join("summary.json"), serde_json::to_string_pretty(&summary).unwrap());
         ui.finish(reason, final_text, &summary);
         eprintln!("[cody] {reason}: {}", status_line(turn, totals, price.is_some(), start));
@@ -336,8 +324,6 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
 
     let mut turn = 0u64;
     let mut workload = Workload::new(&args.task);
-    let system_len = system.len();
-    let readonly = args.mode == execution::Mode::ReadOnly;
     let mut recoveries = 0;
     let mut truncations = 0;
     let threshold = args.context_tokens * 3;
@@ -348,24 +334,11 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         }
         session.save().map_err(|e| format!("checkpoint: {e}"))?;
         if args.max_turns.is_some_and(|m| turn >= m) {
-            finish(ui, &mut atif, "max_turns", turn, &mut run, "");
+            finish(ui, &mut atif, "max_turns", turn, &totals, "");
             return Ok(3);
         }
         turn += 1;
-        if let Some(stage) = session.stage
-            && run.begin_turn(stage, turn)
-        {
-            system.truncate(system_len);
-            system.push('\n');
-            system.push_str(stage.instruction());
-            client.stream = args.stream && stage == Stage::Verify;
-            let name = stage.name();
-            ui::event(args.rpc, "stage", json!({"turn":turn,"stage":name}));
-            append_jsonl(&trajectory, &json!({"type":"stage","turn":turn,"stage":name}));
-            atif.push("system", json!({"message":stage.instruction(),"extra":{"stage":name}}));
-        }
         let mut effort = match effort_mode {
-            Some("auto") if session.verification_failed => Some("high"),
             Some("auto") => Some(workload.effort()),
             fixed => fixed,
         };
@@ -421,19 +394,18 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
                 eprintln!("cody: API error: {e}");
                 append_jsonl(&trajectory, &json!({"type": "error", "turn": turn, "error": e}));
                 atif.push("system", json!({"message": format!("API error: {e}")}));
-                finish(ui, &mut atif, "api_error", turn, &mut run, "");
+                finish(ui, &mut atif, "api_error", turn, &totals, "");
                 return Ok(1);
             }
         };
         recoveries = 0;
-        let call_cost = run.add(&resp["usage"], price);
-        let totals = &run.total;
+        let call_cost = totals.add(&resp["usage"], price);
         append_jsonl(&trajectory, &json!({"type": "response", "turn": turn, "effort": effort, "response": resp}));
         let content = resp["content"].as_array().cloned().unwrap_or_default();
         let stop = resp["stop_reason"].as_str().unwrap_or("");
         let text: String =
             content.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
-        if client.stream && !text.is_empty() && resp["streamed"] != true {
+        if args.stream && !text.is_empty() && resp["streamed"] != true {
             ui::delta(args.rpc, &text);
             if !args.rpc {
                 eprintln!();
@@ -442,7 +414,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         if !text.is_empty() && !args.stream && !args.rpc && content.iter().any(|b| b["type"] == "tool_use") {
             eprintln!("[cody] turn {turn}: {text}");
         }
-        let status = status_line(turn, totals, price.is_some(), start);
+        let status = status_line(turn, &totals, price.is_some(), start);
         let thinking: Vec<&str> = content
             .iter()
             .filter(|b| b["type"] == "thinking")
@@ -458,9 +430,6 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             "llm_call_count": 1,
             "extra": {"turn": turn, "message_id": resp["id"], "stop_reason": stop, "status": status},
         });
-        if let Some(stage) = session.stage {
-            step["extra"]["stage"] = json!(stage.name());
-        }
 
         let total_tokens = totals.input + totals.output + totals.cache_read + totals.cache_write;
         let missing = (args.tokens.is_some() || args.budget.is_some())
@@ -471,15 +440,14 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         {
             atif.push("agent", step);
             let reason = if missing { "missing_usage" } else { "budget_exhausted" };
-            let answer = if matches!(session.stage, Some(Stage::Inspect | Stage::Implement)) { "" } else { &text };
-            finish(ui, &mut atif, reason, turn, &mut run, answer);
+            finish(ui, &mut atif, reason, turn, &totals, &text);
             return Ok(3);
         }
         if stop == "refusal" {
             eprintln!("cody: model refused: {}", resp["stop_details"]);
             step["extra"]["stop_details"] = resp["stop_details"].clone();
             atif.push("agent", step);
-            finish(ui, &mut atif, "refusal", turn, &mut run, &text);
+            finish(ui, &mut atif, "refusal", turn, &totals, &text);
             return Ok(1);
         }
         let calls: Vec<Value> = content.iter().filter(|b| b["type"] == "tool_use").cloned().collect();
@@ -488,7 +456,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             truncations += 1;
             if truncations >= 3 {
                 atif.push("agent", step);
-                finish(ui, &mut atif, "repeated_truncation", turn, &mut run, "");
+                finish(ui, &mut atif, "repeated_truncation", turn, &totals, "");
                 return Ok(1);
             }
             // A cut-off tool call can't be run; keep the rest and tell the model.
@@ -501,14 +469,15 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             context::note(&mut session.history, note);
             step["observation"] = json!({"results": [{"content": note}]});
             atif.push("agent", step);
-            run.checkpoint(&mut atif, priced, turn);
+            atif.set_totals(&totals.atif(priced), json!({"turns": turn}));
+            atif.save();
             continue;
         }
         truncations = 0;
         if let Ok(notes) = ui.poll() {
             actions.extend(notes);
         } else {
-            finish(ui, &mut atif, "cancelled", turn, &mut run, "");
+            finish(ui, &mut atif, "cancelled", turn, &totals, "");
             return Ok(130);
         }
         if !actions.is_empty() {
@@ -521,52 +490,13 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         }
         if calls.is_empty() {
             if text.trim().is_empty() || stop == "tool_use" {
-                finish(ui, &mut atif, "invalid_response", turn, &mut run, "");
+                finish(ui, &mut atif, "invalid_response", turn, &totals, "");
                 return Ok(1);
             }
             session.history.push(json!({"role":"assistant","content":content}));
-            if let Some(next) = session.stage.and_then(|stage| stage.next(readonly)) {
-                // A tool-free reply is a handoff until verification. Keep it in
-                // history without treating it as the answer or running --verify.
-                let note = if next == Stage::Implement { "[Cody] Begin implementation." } else { "[Cody] Begin verification." };
-                context::note(&mut session.history, note);
-                session.stage = Some(next);
-                atif.push("agent", step);
-                atif.push("user", json!({"message":note}));
-                run.end_stage(priced);
-                run.checkpoint(&mut atif, priced, turn);
-                continue;
-            }
-            if let Some(command) = &args.verify {
-                ui::event(args.rpc, "verify", json!({"turn":turn}));
-                let check = py.verify(command, args.staged);
-                let output = clip_output(check.output, &state_dir, &format!("verify-{turn}.txt"));
-                append_jsonl(&trajectory, &json!({"type":"verification","turn":turn,"passed":!check.is_error,"output":output}));
-                step["extra"]["verified"] = json!(!check.is_error);
-                if check.is_error {
-                    eprintln!("[cody] verification failed: {output}");
-                    let note = format!("Verification failed. Correct the cause before finishing. Output:\n{output}");
-                    context::note(&mut session.history, &note);
-                    atif.push("agent", step);
-                    atif.push("user", json!({"message":note}));
-                    if session.verification_failed {
-                        session.save().map_err(|e| e.to_string())?;
-                        finish(ui, &mut atif, "verification_failed", turn, &mut run, "");
-                        return Ok(4);
-                    }
-                    session.verification_failed = true;
-                    if args.staged && !readonly {
-                        session.stage = Some(Stage::Implement);
-                    }
-                    run.end_stage(priced);
-                    run.checkpoint(&mut atif, priced, turn);
-                    continue;
-                }
-            }
-            session.stage = None;
             session.save().map_err(|e| e.to_string())?;
             atif.push("agent", step);
-            finish(ui, &mut atif, "done", turn, &mut run, &text);
+            finish(ui, &mut atif, "done", turn, &totals, &text);
             if args.max_turns.is_some_and(|m| turn >= m) {
                 return Ok(0);
             }
@@ -576,8 +506,6 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             context::note(&mut session.history, &next);
             atif.push("user", json!({"message":next}));
             workload = Workload::new(&next);
-            session.stage = args.staged.then_some(Stage::Inspect);
-            session.verification_failed = false;
             continue;
         }
 
@@ -669,7 +597,8 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         observed.extend(notes.iter().map(|n| json!({"content": n})));
         step["observation"] = json!({"results": observed});
         atif.push("agent", step);
-        run.checkpoint(&mut atif, priced, turn);
+        atif.set_totals(&totals.atif(priced), json!({"turns": turn}));
+        atif.save();
 
         session.history.push(json!({"role": "assistant", "content": content}));
         let mut user_content = results;
@@ -679,7 +608,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         session.history.push(json!({"role": "user", "content": user_content}));
         if cancelled {
             session.save().map_err(|e| e.to_string())?;
-            finish(ui, &mut atif, "cancelled", turn, &mut run, "");
+            finish(ui, &mut atif, "cancelled", turn, &totals, "");
             return Ok(130);
         }
     }

@@ -1,4 +1,4 @@
-//! External process policy for the Python worker and verification commands.
+//! External process policy for the Python worker.
 use std::{
     path::{Path, PathBuf},
     process::Command,

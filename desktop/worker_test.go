@@ -55,8 +55,7 @@ func TestDesktopConversation(t *testing.T) {
 			return
 		}
 		n := count.Add(1)
-		// Staged prompts keep the first two handoffs out of the text stream.
-		if r.URL.Path != "/v1/chat/completions" || body.Model != "local/test" || body.Stream != (n != 9 && n != 10) {
+		if r.URL.Path != "/v1/chat/completions" || body.Model != "local/test" || !body.Stream {
 			t.Error("unexpected model request")
 		}
 		auth := "Bearer test-key"
@@ -153,29 +152,6 @@ func TestDesktopConversation(t *testing.T) {
 	settings.Key = ""
 	run("resume", "")
 	run("cancel", "Cancelled by user.")
-	settings.Staged = true
-	var stages []string
-	result, err := d.prompt(ctx, settings, "staged task", func(line string) error {
-		var event struct {
-			Method string
-			Params struct{ Stage string }
-		}
-		if err := json.Unmarshal([]byte(line), &event); err != nil {
-			return err
-		}
-		if event.Method == "stage" {
-			stages = append(stages, event.Params.Stage)
-		}
-		return nil
-	})
-	if err != nil || strings.Join(stages, ",") != "inspect,implement,verify" || len(result.Stages) != 3 {
-		t.Fatalf("staged results: %v %v %v", err, stages, result)
-	}
-	for i, usage := range result.Stages {
-		if usage.Stage != stages[i] || usage.Input != 10 || usage.Output != 3 || usage.Elapsed <= 0 || usage.Cost != nil {
-			t.Fatalf("stage usage: %+v", usage)
-		}
-	}
 	for _, name := range []string{"denied", "cancelled"} {
 		if _, err := os.Stat(filepath.Join(d.folder, name)); !os.IsNotExist(err) {
 			t.Fatal("unexpected file", name)
@@ -194,7 +170,6 @@ func TestSessionPolicy(t *testing.T) {
 	for _, data := range []string{
 		"invalid", `{"ask":false,"mode":"host","messages":[]}`,
 		`{"ask":true,"mode":"workspace","messages":[]}`,
-		`{"ask":true,"mode":"host","verify":"test","messages":[]}`,
 	} {
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)

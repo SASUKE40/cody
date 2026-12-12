@@ -71,68 +71,7 @@ def shell(command, *, check=True, timeout=None):
     return result.returncode
 
 
-class _Quoted(str):
-    """Python source explicitly marked as code for splicing."""
-
-    def __repr__(self):
-        return f"quote({super().__repr__()})"
-
-
-def quote(source):
-    """Parse Python source without running it. Use exec or eval to run it later."""
-    if not isinstance(source, str):
-        raise TypeError("quote expects Python source text")
-    ast.parse(source, "<quote>")
-    return _Quoted(source)
-
-
-def _fragment(value):
-    import math
-    if isinstance(value, _Quoted):
-        body = ast.parse(value, "<quote>").body
-        if not body:
-            raise ValueError("cannot splice empty code")
-        return body
-    # Never interpret a plain string or an arbitrary object's repr as code.
-    if type(value) not in (str, bytes, int, float, bool, type(None)):
-        raise TypeError("splice expects quoted code or a scalar literal")
-    if type(value) is float and not math.isfinite(value):
-        raise ValueError("splice expects a finite float")
-    return ast.parse(repr(value), "<literal>").body
-
-
-def splice(template, *parts):
-    """Fill ... in a quote, in source order. Only standalone slots accept statements."""
-    if not isinstance(template, _Quoted):
-        raise TypeError("splice expects a quoted template")
-    if not hasattr(ast, "unparse"):
-        raise RuntimeError("splice requires Python 3.9 or newer")
-    tree = ast.parse(template, "<quote>")
-    # AST traversal can visit all dictionary keys before any of their values.
-    slots = [n for n in ast.walk(tree) if isinstance(n, ast.Constant) and n.value is ...]
-    slots.sort(key=lambda n: (n.lineno, n.col_offset))
-    if len(slots) != len(parts):
-        raise ValueError(f"expected {len(slots)} splice arguments, got {len(parts)}")
-    replacements = {slot: _fragment(part) for slot, part in zip(slots, parts)}
-
-    class Fill(ast.NodeTransformer):
-        def visit_Expr(self, node):
-            if node.value in replacements:
-                return replacements[node.value]
-            return self.generic_visit(node)
-
-        def visit_Constant(self, node):
-            if node not in replacements:
-                return node
-            body = replacements[node]
-            if len(body) != 1 or not isinstance(body[0], ast.Expr):
-                raise ValueError("expected an expression, use a standalone ... for statements")
-            return body[0].value
-
-    return quote(ast.unparse(Fill().visit(tree)))
-
-
-ns.update(read=read, search=search, edit=edit, shell=shell, quote=quote, splice=splice)
+ns.update(read=read, search=search, edit=edit, shell=shell)
 
 
 def run(code):

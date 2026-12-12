@@ -10,8 +10,6 @@ pub struct Args {
     pub ask: bool,
     pub mode: execution::Mode,
     pub resume: Option<String>,
-    pub staged: bool,
-    pub verify: Option<String>,
     pub budget: Option<f64>,
     pub tokens: Option<u64>,
     pub context_tokens: usize,
@@ -46,8 +44,6 @@ execution:
   --sandbox             Linux Bubblewrap, writable project, no network
   --readonly            Linux Bubblewrap, read-only project, no network
   --ask                 ask before each Python call
-  --staged              inspect, implement and verify with per-stage usage
-  --verify <command>    check completion, allow one repair after a failure
   --budget <usd>        stop at a reported dollar threshold (priced models only)
   --token-budget <n>    stop at a total token threshold, including cache
   --context-tokens <n>  approximate history size before compaction (default 64000)
@@ -113,7 +109,6 @@ pub fn parse_args() -> Result<Args, String> {
             }
             "--stream" => a.stream = true,
             "--ask" => a.ask = true,
-            "--staged" => a.staged = true,
             "--sandbox" | "--readonly" => {
                 if a.mode != execution::Mode::Host {
                     return Err("choose one sandbox mode".into());
@@ -127,7 +122,6 @@ pub fn parse_args() -> Result<Args, String> {
                 select = arg == "--resume";
                 a.resume = Some(if arg == "--session" { val(&arg)? } else { String::new() });
             }
-            "--verify" => a.verify = Some(val(&arg)?),
             "--budget" => a.budget = Some(val(&arg)?.parse().map_err(|_| "invalid budget")?),
             "--token-budget" => a.tokens = Some(val(&arg)?.parse().map_err(|_| "invalid token budget")?),
             "--context-tokens" => a.context_tokens = val(&arg)?.parse().map_err(|_| "invalid context threshold")?,
@@ -165,11 +159,8 @@ pub fn parse_args() -> Result<Args, String> {
         || a.max_tokens == Some(0)
         || a.code_timeout == 0
         || !(128..=100_000_000).contains(&a.context_tokens)
-        || a.verify.as_ref().is_some_and(|v| v.trim().is_empty())
     {
-        return Err(
-            "expected positive budgets and limits, context threshold 128..100000000 and a nonempty verification command".into()
-        );
+        return Err("expected positive budgets and limits and a context threshold of 128..100000000".into());
     }
     if a.rpc && (select || !a.task.is_empty()) {
         return Err("RPC requires prompt requests and cannot prompt for session selection".into());

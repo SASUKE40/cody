@@ -65,9 +65,6 @@ def forwarded_env(provider: str, extra: dict[str, str]) -> dict[str, str]:
 
 
 class CodyOptions(InstalledAgentOptions):
-    staged: Annotated[bool, Cli("--staged")] = Field(
-        default=False, description="Run inspection, implementation and verification with per-stage usage."
-    )
     effort: Annotated[str | None, Cli("--effort")] = Field(
         default=None, description="auto|low|medium|high|xhigh|max (Cody's default is auto)."
     )
@@ -173,8 +170,6 @@ class Cody(BaseInstalledAgent):
             "exit_reason": summary.get("exit_reason") or extra.get("exit_reason"),
             "elapsed_secs": summary.get("elapsed_secs") or extra.get("elapsed_secs"),
         }
-        if stages := extra.get("stages") or summary.get("stages"):
-            context.metadata["stages"] = stages
 
     def _trajectory(self) -> Trajectory | None:
         path = self.logs_dir / "trajectory.json"
