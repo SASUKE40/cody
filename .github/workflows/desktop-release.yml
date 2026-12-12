@@ -1,0 +1,52 @@
+name: Attach desktop release assets
+on:
+  push:
+    branches: ['package/v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Draft release tag (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify draft, matching desktop build and asset digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${TAG:-${GITHUB_REF_NAME#package/}}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          repo="$GITHUB_REPOSITORY"
+          draft() {
+            gh release view "$tag" -R "$repo" --json isDraft,targetCommitish \
+              --jq 'select(.isDraft) | .targetCommitish'
+          }
+          sha=$(draft)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          run=$(gh api "repos/$repo/actions/workflows/desktop.yml/runs?head_sha=$sha&status=success" \
+            | jq -er --arg repo "$repo" --arg sha "$sha" \
+              '[.workflow_runs[] | select(.head_repository.full_name==$repo and .head_sha==$sha)][0].id')
+          gh api "repos/$repo/actions/runs/$run/artifacts" > artifacts.json
+          for file in cody-desktop-{macos-arm64,macos-x86_64,windows-x86_64}.zip cody-desktop-linux-{x86_64,arm64}.tar.gz; do
+            read -r id hash < <(jq -er --arg name "$file" \
+              '.artifacts[] | select(.name==$name and (.expired|not)) | [.id,.digest] | @tsv' artifacts.json)
+            gh api "repos/$repo/actions/artifacts/$id/zip" > "$file"
+            echo "${hash#sha256:}  $file" | sha256sum -c -
+          done
+          unzip -p cody-desktop-windows-x86_64.zip cody.exe > cody-windows-x86_64.exe
+          test -s cody-windows-x86_64.exe
+          gh release download "$tag" -R "$repo" -p 'cody-linux-*' -p 'cody-macos-*' -p install.sh -p SHA256SUMS
+          sha256sum -c SHA256SUMS
+          sha256sum cody-* install.sh > SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" = 11
+          test "$(draft)" = "$sha"
+          gh release upload "$tag" -R "$repo" cody-desktop-* cody-windows-x86_64.exe SHA256SUMS --clobber
