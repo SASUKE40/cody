@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 const SYSTEM_PROMPT: &str = "You are a coding agent. You run inside a minimal framework with one loop and one tool, `code`, a persistent Python interpreter.
 
 You decide how to approach the task and manage your context. Complete the task as accurately and efficiently as possible.
+Avoid repeating work. Once the task is complete and verified, finish.
 
 Your editable conversation history is stored in `context_path`. You may shorten or reorganize it to stay focused.
 
