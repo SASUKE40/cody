@@ -22,7 +22,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const SYSTEM_PROMPT: &str = "You are a coding agent. Follow the project instructions. Use code to inspect only what you need. \
-Start with a focused search, diff or short line range. Expand when needed. Reuse Python variables and functions. Print only relevant findings. \
+Start with a focused search, diff or short line range. Expand when needed. Reuse Python functions. Print only relevant findings. \
 Check your changes. Finish with a concise reply describing the result and any remaining issues.";
 
 const OUTPUT_LIMIT: usize = 50_000;
