@@ -20,6 +20,11 @@ import (
 //go:embed web
 var assets embed.FS
 
+// The Dock icon: the logo on the rounded square macOS apps share.
+//
+//go:embed app.png
+var dock []byte
+
 type Desktop struct {
 	mu             sync.Mutex
 	binary, folder string
@@ -211,7 +216,7 @@ func main() {
 			Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled},
 		})
 		if runtime.GOOS == "darwin" {
-			_ = mygo.App.Dock.SetIcon(icon)
+			_ = mygo.App.Dock.SetIcon(dock)
 		} else {
 			_ = w.SetIcon(icon)
 		}

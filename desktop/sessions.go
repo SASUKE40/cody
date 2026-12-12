@@ -55,41 +55,94 @@ func readSession(root *os.Root, id string) (Session, string, error) {
 	return data.Session, string(data.Messages), nil
 }
 
-func (d *Desktop) Sessions() ([]Session, error) {
+// each reads the chats of the open folder that the desktop can resume, one at a time.
+func (d *Desktop) each(see func(Session, string)) error {
 	folder := d.Workspace().Path
 	if folder == "" {
-		return []Session{}, nil
+		return nil
 	}
 	root, err := os.OpenRoot(folder)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer root.Close()
 	dir, err := root.Open(filepath.Join(".cody", "sessions"))
 	if errors.Is(err, os.ErrNotExist) {
-		return []Session{}, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer dir.Close()
 	files, err := dir.ReadDir(-1)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	list := []Session{}
 	for _, file := range files {
 		if !file.Type().IsRegular() || !strings.HasSuffix(file.Name(), ".json") {
 			continue
 		}
 		id := strings.TrimSuffix(file.Name(), ".json")
-		s, _, err := readSession(root, id)
-		if err == nil {
-			list = append(list, s)
+		if s, messages, err := readSession(root, id); err == nil {
+			see(s, messages)
 		}
 	}
+	return nil
+}
+
+func (d *Desktop) Sessions() ([]Session, error) {
+	list := []Session{}
+	err := d.each(func(s Session, _ string) { list = append(list, s) })
 	sort.Slice(list, func(i, j int) bool { return list[i].Updated > list[j].Updated })
-	return list, nil
+	return list, err
+}
+
+// Notes the CLI writes between the user's messages: accounting, context files and restarts.
+var note = regexp.MustCompile(`^(\[turn \d+ \| context [\d,]+ tokens \| tokens so far:|\[context (replaced from|file rejected|file unreadable)|Session resumed with a fresh Python interpreter\. Files persist,)`)
+
+// A chat's search text is cut here, so one long chat cannot fill the page's memory.
+const most = 256 << 10
+
+// said gives what the user and the model wrote in a chat, without code or its output.
+func said(messages string) string {
+	var list []struct {
+		Role    string
+		Content json.RawMessage
+	}
+	if json.Unmarshal([]byte(messages), &list) != nil {
+		return ""
+	}
+	var text strings.Builder
+	for _, m := range list {
+		if m.Role != "user" && m.Role != "assistant" {
+			continue
+		}
+		var blocks []struct{ Type, Text string }
+		var plain string
+		if json.Unmarshal(m.Content, &plain) == nil {
+			blocks = append(blocks, struct{ Type, Text string }{"text", plain})
+		} else if json.Unmarshal(m.Content, &blocks) != nil {
+			continue
+		}
+		for _, b := range blocks {
+			if b.Type != "text" || m.Role == "user" && note.MatchString(b.Text) {
+				continue
+			}
+			text.WriteString(b.Text)
+			text.WriteByte('\n')
+			if text.Len() >= most {
+				return strings.ToValidUTF8(text.String()[:most], "")
+			}
+		}
+	}
+	return text.String()
+}
+
+// Transcripts gives the text of each chat by its ID, for search.
+func (d *Desktop) Transcripts() (map[string]string, error) {
+	texts := map[string]string{}
+	err := d.each(func(s Session, messages string) { texts[s.ID] = said(messages) })
+	return texts, err
 }
 
 func (d *Desktop) History(id string) (string, error) {

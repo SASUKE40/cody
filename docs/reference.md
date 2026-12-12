@@ -160,6 +160,8 @@ While busy, use `steer` with `params.text` or `cancel` with no parameters. Use `
 
 Set `allow` to `false` to deny one call. While waiting, `cancel` or EOF stops the run. A `tool_result` notification reports the call ID, output and error flag.
 
+After each model reply, a `usage` notification reports the tokens sent and received so far, the cost when the model has a price, and the size of the last call.
+
 ## Run files
 
 Cody writes these files to the state directory (default `.cody`):

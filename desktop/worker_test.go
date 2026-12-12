@@ -200,6 +200,31 @@ func TestSessionPolicy(t *testing.T) {
 	}
 }
 
+// Search reads what was said in a chat, not its code, output or the CLI's notes.
+func TestTranscripts(t *testing.T) {
+	d := &Desktop{folder: t.TempDir()}
+	dir := filepath.Join(d.folder, ".cody", "sessions")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	id := "9918f8c7-ad39-42ea-8b5d-c1d73a9d51a0"
+	data := `{"ask":true,"mode":"host","task":"Fix the cart","messages":[
+		{"role":"user","content":"Fix the cart"},
+		{"role":"assistant","content":[{"type":"text","text":"Reading it."},{"type":"tool_use","id":"1","input":{"code":"print(secret)"}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"1","content":"output"},{"type":"text","text":"[turn 1 | context 10 tokens | tokens so far: 5]"}]},
+		{"role":"system","content":"hidden"}]}`
+	if err := os.WriteFile(filepath.Join(dir, id+".json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	texts, err := d.Transcripts()
+	if err != nil || len(texts) != 1 || texts[id] != "Fix the cart\nReading it.\n" {
+		t.Fatalf("transcripts: %q %v", texts, err)
+	}
+	if got := said(`[{"role":"user","content":"` + strings.Repeat("あ", most) + `"}]`); len(got) != most-1 {
+		t.Fatal("long chat not cut on a character", len(got))
+	}
+}
+
 // Steering notes reach the engine between actions, never during an approval.
 func TestDesktopSteer(t *testing.T) {
 	bin := os.Getenv("CODY_TEST_BIN")

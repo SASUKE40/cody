@@ -408,11 +408,9 @@ $("#key").onkeydown = $("#baseURL").onkeydown = e => {
 function renderSessions() {
   const history = $("#history");
   history.replaceChildren();
-  const query = $("#filter").value.trim().toLowerCase();
   const today = new Date().setHours(0, 0, 0, 0);
   let group;
   for (const item of sessions) {
-    if (!item.task.toLowerCase().includes(query)) continue;
     const date = item.updated >= today ? "Today" : "Earlier";
     if (group !== date) history.append(element("p", "", group = date));
     const button = element("button");
@@ -423,7 +421,6 @@ function renderSessions() {
     button.onclick = () => openChat(item);
     history.append(button);
   }
-  if (query && !group) history.append(element("p", "", "No matching chats"));
 }
 
 async function refresh() {
@@ -437,7 +434,6 @@ function clearChat() {
   messages.replaceChildren();
   $("main").classList.add("empty");
   $("#usage").textContent = "";
-  $("#filter").value = "";
   attached = [];
   showAttached();
   report();
@@ -463,10 +459,99 @@ async function openProject() {
 }
 
 $("#new").onclick = newChat;
-$("#filter").oninput = renderSessions;
-for (const b of document.querySelectorAll("[data-task]")) {
-  b.onclick = () => { compose(b.dataset.task); promptBox.focus(); };
+// Search opens over the window. It looks in each chat's title and in what was said in it.
+const finder = $("#finder");
+const mac = navigator.platform.includes("Mac");
+let found = [], picked = 0, texts = {};
+
+// Writes text into a node with the searched words set apart.
+function marked(node, text, query) {
+  const at = query ? text.toLowerCase().indexOf(query) : -1;
+  if (at < 0) return node.append(text);
+  node.append(text.slice(0, at), element("mark", "", text.slice(at, at + query.length)), text.slice(at + query.length));
 }
+
+function pick(row) {
+  const rows = $("#found").querySelectorAll("button");
+  if (!rows.length) return $("#query").removeAttribute("aria-activedescendant");
+  picked = (row + rows.length) % rows.length;
+  rows.forEach((node, i) => node.setAttribute("aria-selected", String(i === picked)));
+  rows[picked].scrollIntoView({block: "nearest"});
+  $("#query").setAttribute("aria-activedescendant", rows[picked].id);
+}
+
+function go(item) {
+  if (busy) return;
+  finder.close();
+  openChat(item);
+}
+
+function search() {
+  const query = $("#query").value.trim().toLowerCase();
+  const list = $("#found"), today = new Date().setHours(0, 0, 0, 0);
+  found = [];
+  list.replaceChildren();
+  for (const item of sessions) {
+    const named = item.task.toLowerCase().includes(query);
+    const text = named ? "" : texts[item.id] || "";
+    const at = text.toLowerCase().indexOf(query);
+    if (!named && at < 0) continue;
+    const row = element("button"), what = element("span", "what"), title = element("b");
+    row.type = "button";
+    row.id = "found" + found.length;
+    row.setAttribute("role", "option");
+    row.disabled = busy;
+    marked(title, item.task, query);
+    what.append(title);
+    if (!named) {
+      // The words around the match, on one line.
+      const from = Math.max(0, at - 40), line = element("small");
+      marked(line, (from ? "…" : "") + text.slice(from, at + query.length + 160).replace(/\s+/g, " ").trim(), query);
+      what.append(line);
+    }
+    const date = new Date(item.updated);
+    row.append(icon("chat", ""), what, element("time", "", date >= today ? "Today" : date.toLocaleDateString(undefined, {month:"short", day:"numeric"})));
+    const place = found.length;
+    if (place < 9) row.append(element("kbd", "", (mac ? "⌃" : "Ctrl+") + (place + 1)));
+    row.onmousemove = () => { if (picked !== place) pick(place); };
+    row.onclick = () => go(item);
+    if (!place) list.append(element("p", "", "Chats"));
+    list.append(row);
+    found.push(item);
+  }
+  if (!found.length) list.append(element("p", "", sessions.length ? "No matching chats" : "No chats yet"));
+  pick(Math.min(picked, Math.max(found.length - 1, 0)));
+}
+
+async function find() {
+  if (dialog.open) return;
+  if (finder.open) return finder.close();
+  $("#query").value = "";
+  picked = 0;
+  finder.showModal();
+  search();
+  // Titles are ready at once. What was said is read from the chats' files.
+  texts = await call("Transcripts");
+  if (finder.open) search();
+}
+$("#find").onclick = find;
+$("#query").oninput = () => { picked = 0; search(); };
+finder.onkeydown = e => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    return finder.close();
+  }
+  const arrow = {ArrowDown: 1, ArrowUp: -1}[e.key];
+  const row = e.ctrlKey && /^[1-9]$/.test(e.key) ? Number(e.key) - 1 : e.key === "Enter" && !e.isComposing ? picked : -1;
+  if (!arrow && !found[row]) return;
+  e.preventDefault();
+  if (arrow) pick(picked + arrow);
+  else go(found[row]);
+};
+// A press on the backdrop lands on the dialog itself: its rows and field fill its box.
+let backdrop = false;
+finder.onmousedown = e => { backdrop = e.target === finder; };
+finder.onclick = e => { if (backdrop && e.target === finder) finder.close(); };
 
 function bottom() { $("#scroll").scrollTop = $("#scroll").scrollHeight; }
 
@@ -525,17 +610,20 @@ function showAttached() {
   const box = $("#attachments");
   box.replaceChildren();
   for (const item of attached) {
-    const remove = element("button", item.path ? "file" : "");
+    const tile = element("div", item.path ? "file" : ""), remove = element("button");
+    if (item.path) tile.append(icon("file"), element("span", "", item.name));
+    else tile.append(picture(item.blob));
+    tile.title = item.path || "";
     remove.type = "button";
-    remove.title = "Remove " + (item.path || "image");
+    remove.title = "Remove";
     remove.setAttribute("aria-label", "Remove " + (item.name || "image"));
-    if (item.path) remove.append(icon("file"), element("span", "", item.name));
-    else remove.append(picture(item.blob));
+    remove.append(icon("cross", ""));
     remove.onclick = () => {
       attached = attached.filter(other => other !== item);
       showAttached();
     };
-    box.append(remove);
+    tile.append(remove);
+    box.append(tile);
   }
   box.hidden = !attached.length;
 }
@@ -894,7 +982,7 @@ promptBox.onkeydown = e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {e.preventDefault(); send();}
 };
 document.onkeydown = e => {
-  if (e.key === "Escape" && busy && !dialog.open) {
+  if (e.key === "Escape" && busy && !dialog.open && !finder.open) {
     e.preventDefault();
     if (!$("#stopTask").disabled) $("#stopTask").click();
     return;
@@ -903,13 +991,11 @@ document.onkeydown = e => {
   const key = e.key.toLowerCase();
   if (!["n","o","k",","].includes(key)) return;
   e.preventDefault();
+  if (key === "k") find();
+  if (finder.open) return;
   if (key === "n") newChat();
   if (key === "o") openProject();
   if (key === ",") preferences();
-  if (key === "k") {
-    if ($("aside").hidden) $("#toggle").click();
-    $("#filter").focus();
-  }
 };
 
 // A newer release downloads in the background. Restarting installs it, and so does quitting.
@@ -923,7 +1009,9 @@ $("#update").onclick = () => call("Restart").catch(report);
 
 async function init() {
   update();
-  $("#new").title = navigator.platform.includes("Mac") ? "New chat (⌘N)" : "New chat (Ctrl+N)";
+  $("#new").title = mac ? "New chat (⌘N)" : "New chat (Ctrl+N)";
+  $("#find").title = mac ? "Search chats (⌘K)" : "Search chats (Ctrl+K)";
+  $("#settings").title = mac ? "Settings (⌘,)" : "Settings (Ctrl+,)";
   project = await call("Workspace");
   providers = await call("Providers");
   const p = providers.find(p => p.configured && !p.optional) || providers[0];

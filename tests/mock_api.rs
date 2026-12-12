@@ -820,7 +820,13 @@ fn rpc_status_steering_and_result() {
     }
     drop(input);
     let out = child.wait_with_output().unwrap();
-    let replies: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    let all: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    // After each reply the worker reports what the chat has used so far.
+    let replies: Vec<&Value> = all.iter().filter(|v| v["method"] != "usage").collect();
+    let used: Vec<&Value> = all.iter().filter(|v| v["method"] == "usage").collect();
+    assert_eq!(used.len(), 2);
+    assert!(used[1]["params"]["input_tokens"].as_u64() > used[0]["params"]["input_tokens"].as_u64());
+    assert!(used[1]["params"]["context_tokens"].as_u64() > Some(0));
     assert_eq!(replies[0]["result"]["busy"], false);
     assert_eq!(replies[1]["id"], 3);
     assert_eq!(replies[2]["id"], 2);
@@ -839,8 +845,9 @@ fn a_second_chat_in_a_folder_keeps_its_own_run_files() {
     let mut first = chat();
     let mut open = first.stdin.take().unwrap();
     writeln!(open, "{prompt}").unwrap();
-    let mut reply = String::new();
-    BufReader::new(first.stdout.take().unwrap()).read_line(&mut reply).unwrap();
+    // The usage report comes before the answer.
+    let mut lines = BufReader::new(first.stdout.take().unwrap()).lines().map(Result::unwrap);
+    let reply = lines.find(|line| !line.contains(r#""method":"usage""#)).unwrap();
     assert!(reply.contains(r#""final_message":"OK""#), "{reply}");
     let mut second = chat();
     writeln!(second.stdin.take().unwrap(), "{prompt}").unwrap();
@@ -985,7 +992,9 @@ fn rpc_reports_errors_and_cancels_before_tool_execution() {
     }
     drop(input);
     let out = child.wait_with_output().unwrap();
-    let replies: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    let all: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    // After each reply the worker reports what the chat has used so far.
+    let replies: Vec<&Value> = all.iter().filter(|v| v["method"] != "usage").collect();
     assert_eq!(replies[0]["error"]["code"], -32700);
     assert_eq!(replies[1]["error"]["code"], -32601);
     assert_eq!(replies[2]["result"], true);
@@ -1053,7 +1062,13 @@ fn rpc_approval_is_bound_to_one_call_and_fails_closed_on_eof() {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut next = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+    // The usage report after each reply is not part of the approval exchange.
+    let mut next = || loop {
+        let v = serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+        if v["method"] != "usage" {
+            break v;
+        }
+    };
     writeln!(input, "{}", json!({"jsonrpc":"2.0","id":1,"method":"prompt","params":{"text":"test"}})).unwrap();
     assert_eq!(next()["method"], "tool");
     let first = next();
@@ -1108,7 +1123,9 @@ fn images_reach_each_api_in_its_own_format() {
     }
     drop(input);
     let out = child.wait_with_output().unwrap();
-    let replies: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    let all: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    // After each reply the worker reports what the chat has used so far.
+    let replies: Vec<&Value> = all.iter().filter(|v| v["method"] != "usage").collect();
     assert_eq!(replies[0]["error"]["code"], -32602);
     assert_eq!(replies[1]["result"]["exit_reason"], "done");
     assert_eq!(seen.lock().unwrap()[0].1["messages"][0]["content"], json!([{"type":"text", "text":"look"}, block]));

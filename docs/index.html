@@ -20,12 +20,6 @@
   <header>
     <div class="wrap bar">
       <a class="brand" href="./"><img src="assets/logo.svg" alt="" width="32" height="32">Cody</a>
-      <nav aria-label="Main">
-        <a href="#how">Demo</a>
-        <a href="#desktop">Desktop</a>
-        <a href="https://github.com/SASUKE40/cody/releases">Releases</a>
-        <a href="https://github.com/SASUKE40/cody/blob/main/docs/reference.md">Docs</a>
-      </nav>
       <button class="theme" aria-label="Toggle dark mode" aria-pressed="false" hidden>
         <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 13A9 9 0 0 1 11 3.2 9 9 0 1 0 20.8 13Z"/></svg>
         <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
@@ -46,7 +40,10 @@
           </a>
         </div>
       </div>
-      <div class="art"><img src="assets/cody.svg" alt="Cody, a smiling pixel computer in blue sneakers, waving hello" width="588" height="462"></div>
+      <div class="art">
+        <img class="light" src="assets/desktop-light.png" alt="Cody Desktop with a chat open, where Cody runs Python to fix a failing test" width="1120" height="800" loading="lazy">
+        <img class="dark" src="assets/desktop-dark.png" alt="Cody Desktop with a chat open, where Cody runs Python to fix a failing test" width="1120" height="800" loading="lazy">
+      </div>
     </section>
 
     <section id="how">
@@ -94,11 +91,9 @@ result = subprocess.<i>run</i>(cmd, check=True)</pre>
       <div class="instructions">
         <div>
           <h2>Install</h2>
-          <p>Linux or macOS (x86-64 or ARM64)<br>Python 3 and curl</p>
         </div>
         <div>
           <div class="command"><code>curl -fsSL https://github.com/<wbr>SASUKE40/cody/<wbr>releases/latest/<wbr>download/install.sh | sh</code></div>
-          <p>Add <code>~/.local/bin</code> to your <code>PATH</code> if needed.</p>
         </div>
       </div>
       <span role="status" id="status"></span>
@@ -107,7 +102,6 @@ result = subprocess.<i>run</i>(cmd, check=True)</pre>
       <div class="instructions">
         <div>
           <h2>Desktop</h2>
-          <p>macOS 13+, Windows 10+ or Linux<br>Python 3</p>
         </div>
         <div>
           <ul class="downloads" aria-label="Cody Desktop downloads">
@@ -117,7 +111,6 @@ result = subprocess.<i>run</i>(cmd, check=True)</pre>
             <li><a href="https://github.com/SASUKE40/cody/releases/latest/download/cody-desktop-linux-x86_64.tar.gz"><b>Linux</b><span>x64</span><svg aria-hidden="true"><use href="#download"/></svg></a></li>
             <li><a href="https://github.com/SASUKE40/cody/releases/latest/download/cody-desktop-linux-arm64.tar.gz"><b>Linux</b><span>ARM64</span><svg aria-hidden="true"><use href="#download"/></svg></a></li>
           </ul>
-          <p>Builds are not signed. Your OS can show a warning at first launch. <a href="https://github.com/SASUKE40/cody/blob/main/desktop/README.md">Read more</a></p>
         </div>
       </div>
     </section>

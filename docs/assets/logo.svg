@@ -1,12 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" shape-rendering="crispEdges">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <title>Cody</title>
-  <path fill="#111b36" d="M3 1h23v1h2v1h1v1h1v1h1v1h1v20h-1v2h-1v1h-2v1h-2v1H2v-1H1v-1H0V4h1V3h1V2h1z"/>
-  <path fill="#c6d3f6" d="M23 2h3v1h2v1h1v1h1v1h1v20h-1v2h-2v1h-3z"/>
-  <path fill="#9eafe3" d="M25 3h1v1h1v1h1v23h-2v2H2v-2h23z"/>
-  <path fill="#fffcee" d="M3 2h22v1h1v1h1v23h-1v1h-1v1H2v-1H1V4h1V3h1z"/>
-  <path fill="#111b36" d="M29 8h1v7h-1zm-13 17h8v2h-8zM4 24h4v4H4zM5 5h18v1h1v1h1v14h-1v1h-1v1H5v-1H4v-1H3V7h1V6h1z"/>
-  <path fill="#1435ce" d="M5 6h18v1h1v14h-1v1H5v-1H4V7h1z"/>
-  <path fill="#2452ff" d="M5 25h2v2H5zM6 7h16v1h1v12h-1v1H6v-1H5V8h1z"/>
-  <path fill="#789aff" d="M7 8h3v1H7v2H6V9h1zm4 0h1v1h-1z"/>
-  <path fill="#fff" d="M8 10h2v1h1v1h1v1h1v1h-1v1h-1v1h-1v1H8v-1h1v-1h1v-1h1v-1h-1v-1H9v-1H8zM18 10h2v7h-2zM11 17h2v1h2v-1h2v1h-1v1h-4v-1h-1z"/>
+  <defs>
+    <linearGradient id="top" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#bcdaf2"/><stop offset="1" stop-color="#a5cceb"/></linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7fb1de"/><stop offset="1" stop-color="#5a93c7"/></linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34689b"/><stop offset="1" stop-color="#27507c"/></linearGradient>
+    <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a82b4"/><stop offset="1" stop-color="#3b6f9f"/></linearGradient>
+    <linearGradient id="deep" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#234e78"/><stop offset="1" stop-color="#19395a"/></linearGradient>
+  </defs>
+  <g stroke-width="1.6" stroke-linejoin="round">
+    <polygon points="32.00,32.00 22.13,37.70 22.13,26.30 32.00,20.60" fill="url(#deep)" stroke="url(#deep)"/>
+    <polygon points="32.00,32.00 51.75,43.40 41.87,49.10 22.13,37.70" fill="url(#floor)" stroke="url(#floor)"/>
+    <polygon points="51.75,54.80 41.87,60.50 41.87,49.10 51.75,43.40" fill="url(#side)" stroke="url(#side)"/>
+    <polygon points="51.75,32.00 41.87,37.70 41.87,26.30 51.75,20.60" fill="url(#side)" stroke="url(#side)"/>
+    <polygon points="22.13,3.50 51.75,20.60 41.87,26.30 12.25,9.20" fill="url(#top)" stroke="url(#top)"/>
+    <polygon points="12.25,43.40 41.87,60.50 41.87,49.10 22.13,37.70 22.13,26.30 41.87,37.70 41.87,26.30 12.25,9.20" fill="url(#front)" stroke="url(#front)"/>
+  </g>
 </svg>
