@@ -12,7 +12,7 @@ The [binary installer](../scripts/install.sh) checks the SHA-256 digest before i
 
 - Cody sends the conversation to the model. Then it runs the tool calls and adds the results.
 - The tool is `code`. It runs Python in one interpreter. The interpreter keeps its state between calls.
-- After each turn, Cody adds a status line: turn, context size, tokens, cost and time.
+- Cody keeps token counts, cost and timing in the run logs. The model sees results and actionable feedback.
 - A reply without a tool call proposes a final answer. Optional verification runs before Cody accepts it.
 - The model can edit `context.json`. Cody also compacts long conversations automatically.
 
@@ -30,12 +30,18 @@ To reuse a choice, set `CODY_MODEL=provider/model` or set `CODY_PROVIDER` and op
 
 Run `cody --providers` for all presets and `cody --help` for options. Choose a model that supports function calls.
 
-- **Anthropic** uses the Messages API. Existing `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` settings still work. Only this API uses `--effort` and server-side fallbacks.
+- **Anthropic** uses the Messages API and supports server-side fallbacks. Existing `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` settings still work.
 - **Other providers** use OpenAI-compatible Chat Completions. Override a preset with its own base variable, such as `OPENAI_BASE_URL`. The selected provider's key goes to that endpoint. Use HTTPS for remote services.
 - **Local servers** need a running Ollama or LM Studio instance with the requested model available. The default ports are 11434 and 1234 respectively. Keys are optional.
 - **Other protocols** can connect through a gateway such as LiteLLM. Set `CODY_BASE_URL` to its API base (including any version path), `CODY_MODEL` to the gateway's model ID, and optionally `CODY_API_KEY` for bearer auth. Cody appends `/chat/completions`. Configure upstream credentials at the gateway.
 
 Cody reports token counts when supplied by the provider. For models without built-in pricing, the cost is unknown (`null` in the summary).
+
+### Reasoning effort
+
+`--effort auto` starts low for short tasks. Longer prompts, more rounds and failed calls raise effort. A failed `--verify` check triggers high effort for the repair. Use `--effort low`, `medium` or `high` to pin a level. Some models also accept `xhigh` or `max`.
+
+Cody sets effort for Anthropic and selected Gemini and OpenAI models, including Gemini 4 Neon through a custom gateway. Other models keep their provider defaults. If a Chat Completions endpoint rejects automatic effort, Cody retries without the field and omits it for the rest of the run.
 
 ## Sessions and steering
 
@@ -77,6 +83,7 @@ cody --provider anthropic --budget 2 "Explain the test failures"
 - `--verify` runs your shell command in a fresh worker under the same isolation policy when the model proposes a final answer. A failure goes back to the model for one repair attempt. A second failure exits with code 4. Verification and trusted extension startup are user-configured and run without an approval prompt.
 - `--budget` uses the built-in Anthropic pricing table. Use `--token-budget` with other providers. It counts input, output and cache tokens. Both check reported usage after each reply, before executing more tools. The last request may exceed the threshold. These are per-process limits, not provider billing caps. Missing usage or a reached limit exits with code 3. Use `--max-tokens` to limit a single response.
 - `--context-tokens` defaults to 64,000 estimated history tokens (three serialized bytes per token). Cody keeps the original task, recent call/result pairs, and excerpts of older work, errors and edits. The model can also shorten `context.json` itself. This heuristic excludes system instructions and cannot guarantee a fit for every model.
+- For successful calls, Cody previews the start and end of outputs above 4,096 characters and folds repeated blocks of at least 512 bytes. The preview points to the original result in `context_path`. Errors bypass this filter. The existing 50,000-character log limit and automatic compaction still apply.
 - On context overflow, Cody retries once if it can shorten the history. Malformed arguments and incomplete responses get one retry without executing partial calls. Usage limits disable retries of malformed replies with unknown charges. Three consecutive output truncations stop the run.
 
 ## Instructions and extensions
@@ -90,7 +97,7 @@ The model still has one tool. It can use these functions inside Python.
 
 ```python
 read("src/main.rs", 1, 40)        # One-based line range, inclusive
-search(r"fn main", "src")         # Regex, up to 100 matches by default
+search(r"fn main", "src")         # Regex, up to 10 matches by default
 edit("config.txt", "old", "new")  # Requires exactly one match
 shell("cargo test")               # Prints output and raises on failure
 ```

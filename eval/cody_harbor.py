@@ -66,7 +66,7 @@ def forwarded_env(provider: str, extra: dict[str, str]) -> dict[str, str]:
 
 class CodyOptions(InstalledAgentOptions):
     effort: Annotated[str | None, Cli("--effort")] = Field(
-        default=None, description="low|medium|high|xhigh|max (Cody's default: high)."
+        default=None, description="auto|low|medium|high|xhigh|max (Cody's default is auto)."
     )
     max_tokens: Annotated[int | None, Cli("--max-tokens")] = Field(
         default=None, description="Max output tokens per turn."

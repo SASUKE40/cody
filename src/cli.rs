@@ -58,7 +58,7 @@ options:
   --provider <name>     select a provider (or set CODY_PROVIDER)
   --model <id>          provider/model, bare ID or hosted preset (CODY_MODEL)
   --base-url <url>      custom Chat Completions API base including version (CODY_BASE_URL)
-  --effort <level>      Anthropic only, low|medium|high|xhigh|max (default high)
+  --effort <level>      auto (default), low|medium|high|xhigh|max on supported models
   --max-tokens <n>      output limit per turn (Anthropic 32000, others use provider default)
   --max-turns <n>       stop after n turns (default: no limit)
   --code-timeout <s>    per-call timeout for the code tool (default 1800)
@@ -73,7 +73,7 @@ examples:
 
 pub fn parse_args() -> Result<Args, String> {
     let mut a = Args {
-        effort: "high".into(),
+        effort: "auto".into(),
         code_timeout: 1800,
         state_dir: PathBuf::from(".cody"),
         python: "python3".into(),
@@ -129,7 +129,12 @@ pub fn parse_args() -> Result<Args, String> {
             "--provider" => a.provider = Some(val(&arg)?),
             "--model" => a.model = Some(val(&arg)?),
             "--base-url" => a.base_url = Some(val(&arg)?),
-            "--effort" => a.effort = val(&arg)?,
+            "--effort" => {
+                a.effort = val(&arg)?;
+                if !matches!(a.effort.as_str(), "auto" | "low" | "medium" | "high" | "xhigh" | "max") {
+                    return Err("expected --effort auto, low, medium, high, xhigh or max".into());
+                }
+            }
             "--max-tokens" => a.max_tokens = Some(val(&arg)?.parse().map_err(|e| format!("--max-tokens: {e}"))?),
             "--max-turns" => a.max_turns = Some(val(&arg)?.parse().map_err(|e| format!("--max-turns: {e}"))?),
             "--code-timeout" => a.code_timeout = val(&arg)?.parse().map_err(|e| format!("--code-timeout: {e}"))?,
