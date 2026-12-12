@@ -110,7 +110,7 @@ func TestDesktopConversation(t *testing.T) {
 	run := func(task, expected string) {
 		t.Helper()
 		var output, delta string
-		result, err := d.prompt(ctx, settings, task, func(line string) error {
+		result, err := d.prompt(ctx, settings, task, nil, func(line string) error {
 			var event struct {
 				Method string
 				Params struct{ Token, Code, Output, Text string }
@@ -236,7 +236,7 @@ func TestDesktopSteer(t *testing.T) {
 			msg["tool_calls"] = []any{map[string]any{"id": "call1", "type": "function",
 				"function": map[string]string{"name": "code", "arguments": string(args)}}}
 		case 2:
-			id, err := d.Steer("use tabs")
+			id, err := d.Steer("use tabs", nil)
 			if err != nil || id < 2 {
 				t.Errorf("steer: %d, %v", id, err)
 			}
@@ -257,7 +257,7 @@ func TestDesktopSteer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	accepted := 0
-	result, err := d.prompt(ctx, settings, "task", func(line string) error {
+	result, err := d.prompt(ctx, settings, "task", nil, func(line string) error {
 		var event struct {
 			Method string
 			Params struct {
@@ -271,7 +271,7 @@ func TestDesktopSteer(t *testing.T) {
 		}
 		switch event.Method {
 		case "approval":
-			if _, err := d.Steer("too early"); err == nil {
+			if _, err := d.Steer("too early", nil); err == nil {
 				return errors.New("steer accepted during approval")
 			}
 			return d.Approve(event.Params.Token, true)
@@ -285,7 +285,7 @@ func TestDesktopSteer(t *testing.T) {
 	if err != nil || result.Reason != "done" || accepted != 1 || count.Load() != 3 {
 		t.Fatalf("result %+v, %v, accepted %d, requests %d", result, err, accepted, count.Load())
 	}
-	if _, err := d.Steer("late"); err == nil {
+	if _, err := d.Steer("late", nil); err == nil {
 		t.Fatal("steer accepted without a task")
 	}
 }

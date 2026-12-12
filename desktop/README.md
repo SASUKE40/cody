@@ -14,9 +14,11 @@ Download the `cody-desktop` archive for your platform from [Releases](https://gi
 
 Desktop builds have no publisher certificate or Apple notarization. Your OS may warn or block launch.
 
-1. **Open project** or pass a folder to `cody-desktop`.
-2. Choose a [provider and model](../docs/reference.md#choose-a-model). For an [account](../docs/reference.md#accounts), click **Sign in** and finish in the terminal. For API access, enter a key or use the preset’s environment variable. Keys you type stay in memory. Custom endpoints require an explicit URL and use only the key you enter.
-3. Send a task with Enter. Use Shift+Enter for a newline. While Cody works, send a note to change its direction. Press Esc to stop the task.
+1. Cody works in your home folder. To work in a project, press ⌘O (Ctrl+O) or pass a folder to `cody-desktop`.
+2. Choose a [provider and model](../docs/reference.md#choose-a-model). Search either list. Models come from the provider, newest first, and Cody starts on the newest. Before you enter a key, the list comes from the public [models.dev](https://models.dev) catalogue. Cody reads the API keys your shell profile exports and finds the [accounts](../docs/reference.md#accounts) you already signed in to with their official CLI, so those work at once and lead the provider list. For another account, click **Sign in** and finish in the terminal. For other API access, enter a key. Keys you type stay in memory. Custom endpoints require an explicit URL and use only the key you enter.
+3. Send a task with Enter. Use Shift+Enter for a newline. Attach images and files with the paperclip, or drop them on the window. Pasting an image works too. Images go to the model and need an API provider. Other files are passed by path for Cody to read. While Cody works, send a note to change its direction. Press Esc to stop the task.
+
+Cody Desktop [updates itself](../docs/reference.md#update) when it can write to the folder that holds it. Move `Cody.app` to Applications first.
 
 **Review each Python call.** Approved code runs with your permissions. Use an isolated workspace. Stop takes effect at the next action boundary. Reopening a project chat restores messages from `.cody` with a fresh interpreter.
 

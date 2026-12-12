@@ -6,6 +6,7 @@ use std::path::PathBuf;
 pub struct Args {
     pub interactive: bool,
     pub tui: bool,
+    pub models: bool,
     pub worker_args: Vec<String>,
     pub rpc: bool,
     pub stream: bool,
@@ -20,6 +21,7 @@ pub struct Args {
     pub extensions: Vec<String>,
 
     pub task: String,
+    pub images: Vec<serde_json::Value>,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub base_url: Option<String>,
@@ -40,6 +42,7 @@ sessions:
   --continue            resume the most recent conversation
   --resume              choose a saved conversation
   --session <id>        resume by session ID or unique prefix
+  --image <path>        attach a PNG, JPEG, GIF or WebP to the task (repeatable)
   --stream              stream model text to stderr (or RPC delta notifications)
   --rpc                 newline-delimited JSON-RPC over stdin/stdout
 
@@ -55,10 +58,13 @@ execution:
   --extension <path>    load trusted Python helpers at worker startup (repeatable)
 
 options:
+  --update              install the latest release of Cody
   --login <account>     sign in through chatgpt, claude, gemini or copilot
   --subscription <name> use a signed-in account instead of an API key
   --providers           list providers, key names and default models
   --providers-json      machine-readable presets and credential availability
+  --accounts-json       accounts that are signed in and ready to use
+  --models-json         the selected provider's chat models, newest first
   --provider <name>     select a provider (or set CODY_PROVIDER)
   --model <id>          provider/model, bare ID or hosted preset (CODY_MODEL)
   --base-url <url>      custom Chat Completions API base including version (CODY_BASE_URL)
@@ -101,12 +107,23 @@ pub fn parse_args() -> Result<Args, String> {
                 println!("{}", provider::catalog());
                 std::process::exit(0);
             }
+            "--accounts-json" => {
+                println!("{}", serde_json::json!(crate::account::ready()));
+                std::process::exit(0);
+            }
             "--providers" => {
                 provider::list();
                 std::process::exit(0);
             }
             "-V" | "--version" => {
                 println!("cody {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            "--update" => {
+                if argv.len() != 1 {
+                    return Err("run --update by itself".into());
+                }
+                println!("{}", crate::update::run()?);
                 std::process::exit(0);
             }
             "--login" => {
@@ -124,6 +141,7 @@ pub fn parse_args() -> Result<Args, String> {
                 }
                 a.provider = Some(crate::account::named(&val(&arg)?)?.name.into());
             }
+            "--models-json" => a.models = true,
             "--tui" => a.tui = true,
             "--interactive" => a.interactive = true,
             "--rpc" => {
@@ -166,6 +184,7 @@ pub fn parse_args() -> Result<Args, String> {
             "--code-timeout" => a.code_timeout = val(&arg)?.parse().map_err(|e| format!("--code-timeout: {e}"))?,
             "--state-dir" => a.state_dir = val(&arg)?.into(),
             "--python" => a.python = val(&arg)?,
+            "--image" => a.images.push(crate::image::read(&val(&arg)?)?),
             "--task-file" => {
                 let p = val(&arg)?;
                 a.task = std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?;
@@ -181,7 +200,7 @@ pub fn parse_args() -> Result<Args, String> {
         // when a task file contains text that looks like command-line flags.
         if !matches!(
             arg.as_str(),
-            "--tui" | "--resume" | "--session" | "--continue" | "--task-file" | "--subscription" | "--provider" | "--model" | "--base-url"
+            "--tui" | "--resume" | "--session" | "--continue" | "--task-file" | "--image" | "--subscription" | "--provider" | "--model" | "--base-url"
         ) {
             a.worker_args.extend_from_slice(&argv[start..argv.len() - it.len()]);
         }
@@ -197,7 +216,7 @@ pub fn parse_args() -> Result<Args, String> {
     {
         return Err("expected positive budgets and limits and a context threshold of 128..100000000".into());
     }
-    if a.rpc && (select || !a.task.is_empty()) {
+    if a.rpc && (select || !a.task.is_empty() || !a.images.is_empty()) {
         return Err("RPC requires prompt requests and cannot prompt for session selection".into());
     }
     if a.tui && a.interactive {

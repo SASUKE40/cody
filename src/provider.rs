@@ -15,12 +15,12 @@ const fn preset(name: &'static str, base: &'static str, model: &'static str) -> 
 #[rustfmt::skip]
 const PRESETS: &[Preset] = &[
     preset("anthropic", "https://api.anthropic.com", "claude-opus-5-5"),
-    preset("openai", "https://api.openai.com/v1", "gpt-4.1-mini"),
+    preset("openai", "https://api.openai.com/v1", "gpt-6.3-astra"),
     preset("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-flash-latest"),
     preset("deepseek", "https://api.deepseek.com/v1", "deepseek-v4-flash"),
     preset("mistral", "https://api.mistral.ai/v1", "mistral-small-latest"),
     preset("groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
-    preset("xai", "https://api.x.ai/v1", "grok-build-latest"),
+    preset("xai", "https://api.x.ai/v1", "grok-4.7"),
     preset("openrouter", "https://openrouter.ai/api/v1", "openrouter/auto"),
     preset("together", "https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
     preset("fireworks", "https://api.fireworks.ai/inference/v1", "accounts/fireworks/models/deepseek-v4-flash"),

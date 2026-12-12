@@ -45,12 +45,14 @@ fn serve(responses: Vec<Value>) -> (String, Requests) {
                     break;
                 }
             }
-            if len == 0 {
+            // A model listing is the only request without a body.
+            if len == 0 && !headers.starts_with("get ") {
                 continue;
             }
             let mut body = vec![0; len];
             reader.read_exact(&mut body).unwrap();
-            seen2.lock().unwrap().push((headers, serde_json::from_slice(&body).unwrap()));
+            let body = if len == 0 { Value::Null } else { serde_json::from_slice(&body).unwrap() };
+            seen2.lock().unwrap().push((headers, body));
             let response = responses.next().expect("unexpected extra request");
             let status = match response["mock_status"].as_u64() {
                 Some(400) => "400 Bad Request",
@@ -328,12 +330,19 @@ fn invalid_responses_do_not_finish_successfully() {
         (chat(json!({"refusal":"blocked"}), "stop"), "refusal"),
         (chat(json!({"tool_calls":[{"id":"id","function":{"name":"code","arguments":"{"}}]}), "tool_calls"), "api_error"),
     ] {
-        let (addr, _) = serve(vec![response.clone(), response]);
+        let (addr, _) = serve(vec![response.clone(), response.clone()]);
         let state = tempdir();
         let out = cody(&state).env("CODY_BASE_URL", &addr).args(["--model", "local", "hello"]).output().unwrap();
         assert_eq!(out.status.code(), Some(1));
         let summary: Value = serde_json::from_str(&std::fs::read_to_string(format!("{state}/summary.json")).unwrap()).unwrap();
         assert_eq!(summary["exit_reason"], reason);
+        // What went wrong reaches the apps in the summary, as the terminal shows it.
+        if reason == "api_error" {
+            let error = summary["error"].as_str().unwrap();
+            assert!(String::from_utf8_lossy(&out.stderr).contains(&format!("cody: API error: {error}")));
+        } else {
+            assert!(summary["error"].is_null());
+        }
     }
 }
 
@@ -976,6 +985,74 @@ fn rpc_approval_is_bound_to_one_call_and_fails_closed_on_eof() {
 }
 
 #[test]
+fn images_reach_each_api_in_its_own_format() {
+    use std::process::Stdio;
+    let png = format!("{}.png", tempdir());
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\npixels").unwrap();
+    let url = "data:image/png;base64,iVBORw0KGgpwaXhlbHM=";
+    let block = json!({"type":"image", "source":{"type":"base64", "media_type":"image/png", "data":&url[22..]}});
+
+    let (addr, seen) = serve(vec![final_reply()]);
+    let out = agent(&tempdir(), &addr).args(["--image", &png, "what is this"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let content = seen.lock().unwrap()[0].1["messages"][0]["content"].clone();
+    assert_eq!(content, json!([{"type":"text", "text":"what is this"}, block]));
+
+    let (addr, seen) = serve(vec![done()]);
+    let out = cody(&tempdir())
+        .env("OPENAI_API_KEY", "test")
+        .env("OPENAI_BASE_URL", format!("{addr}/v1"))
+        .args(["--model", "openai/test-model", "--image", &png, "what is this"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let content = seen.lock().unwrap()[0].1["messages"][1]["content"].clone();
+    assert_eq!(content, json!([{"type":"text", "text":"what is this"}, {"type":"image_url", "image_url":{"url":url}}]));
+
+    // RPC clients send base64. Anything that is not an image is refused before the model sees it.
+    let (addr, seen) = serve(vec![final_reply()]);
+    let mut child = agent(&tempdir(), &addr).arg("--rpc").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for images in [json!(["PHN2Zz4="]), json!([&url[22..]])] {
+        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":1,"method":"prompt","params":{"text":"look","images":images}})).unwrap();
+    }
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    let replies: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    assert_eq!(replies[0]["error"]["code"], -32602);
+    assert_eq!(replies[1]["result"]["exit_reason"], "done");
+    assert_eq!(seen.lock().unwrap()[0].1["messages"][0]["content"], json!([{"type":"text", "text":"look"}, block]));
+
+    let out = cody(&tempdir()).args(["--image", "Cargo.toml", "x"]).output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("expected a PNG"));
+    let out = cody(&tempdir()).args(["--subscription", "claude", "--image", &png, "x"]).output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("images require an API provider"));
+}
+
+#[test]
+fn model_listing_uses_the_selected_provider_and_key() {
+    let listing = json!({"data":[{"id":"chat-old","created":1}, {"id":"tts-new","created":3}, {"id":"chat-new","created":2}]});
+    let (addr, seen) = serve(vec![listing]);
+    let out = cody(&tempdir())
+        .args(["--models-json", "--provider", "xai"])
+        .env("XAI_BASE_URL", format!("{addr}/v1"))
+        .env("XAI_API_KEY", "secret")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let models: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(models, json!([{"id":"chat-new","created":2}, {"id":"chat-old","created":1}]));
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].0.starts_with("get /v1/models ") && seen[0].0.contains("authorization: bearer secret"));
+    // An account asks its client, never the API. Copilot's does not say.
+    let out = cody(&tempdir()).args(["--models-json", "--provider", "copilot"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "[]");
+    let out = cody(&tempdir()).args(["--models-json", "--provider", "claude"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with(r#"[{"id":"fable","created":null}"#));
+    assert_eq!(seen.len(), 1);
+}
+
+#[test]
 fn full_screen_mode_leaves_pipes_and_rpc_alone() {
     let state = tempdir();
     let out = cody(&state).arg("--tui").output().unwrap();
@@ -989,6 +1066,71 @@ fn full_screen_mode_leaves_pipes_and_rpc_alone() {
     let out = cody(&state).output().unwrap();
     assert!(out.status.success());
     assert!(!out.stdout.contains(&0x1b));
+}
+
+/// A release host: the latest-release redirect, checksums listing `listed` and the `served` executable.
+fn releases(tag: &str, served: &'static [u8], listed: &[u8]) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    let digest = ring::digest::digest(&ring::digest::SHA256, listed);
+    let digest: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    let sums: String = ["macos-arm64", "macos-x86_64", "linux-arm64", "linux-x86_64", "windows-x86_64.exe"]
+        .iter()
+        .map(|name| format!("{digest}  cody-{name}\n"))
+        .collect();
+    let latest = format!("{addr}/download/{tag}/SHA256SUMS");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            let path = request.split(' ').nth(1).unwrap_or_default();
+            let (status, extra, body) = match path {
+                "/latest/download/SHA256SUMS" => ("302 Found", format!("Location: {latest}\r\n"), &b""[..]),
+                p if p.ends_with("/SHA256SUMS") => ("200 OK", String::new(), sums.as_bytes()),
+                _ => ("200 OK", String::new(), served),
+            };
+            write!(stream, "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            stream.write_all(body).unwrap();
+        }
+    });
+    addr
+}
+
+#[test]
+fn update_installs_only_a_newer_release_that_matches_its_checksum() {
+    let dir = tempdir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = std::path::Path::new(&dir).join(format!("cody{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_cody"), &exe).unwrap();
+    let original = std::fs::read(&exe).unwrap();
+    let update = |addr: String| Command::new(&exe).env_clear().env("CODY_UPDATE_URL", addr).arg("--update").output().unwrap();
+
+    let out = update(releases(concat!("v", env!("CARGO_PKG_VERSION")), b"new", b"new"));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("is the latest version"));
+    assert!(std::fs::read(&exe).unwrap() == original);
+
+    let out = update(releases("v99.0.0", b"tampered", b"new"));
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("does not match the checksum"));
+    assert!(std::fs::read(&exe).unwrap() == original);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+    let out = update(releases("v99.0.0", b"new", b"new"));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("to 99.0.0"));
+    assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777, 0o755);
+    }
 }
 
 #[test]
@@ -1033,6 +1175,9 @@ if a in (['login'],['auth','login','--claudeai'],[]):
         (home/'.gemini/settings.json').write_text('{"security":{"auth":{"selectedType":"oauth-personal"}}}')
     sys.exit(0)
 assert (home/(name+'.login')).exists()
+if a[:2]==['debug','models']:
+    print(json.dumps({'models':[{'slug':'internal','visibility':'hide'},{'slug':'plan-model','visibility':'list'}]}))
+    sys.exit(0)
 if a==['login','status']:
     print('Logged in using ChatGPT',file=sys.stderr)
     sys.exit(0)
@@ -1062,8 +1207,18 @@ else: print(data)
             assert!(!out.status.success());
             assert!(String::from_utf8_lossy(&out.stderr).contains("--login"));
         }
+        // Only Copilot counts as ready before sign-in: it keeps its sign-in to itself.
+        let account = json!(if name == "gemini" { "gemini-cli" } else { name });
+        let ready = || serde_json::from_slice::<Value>(&run(&["--accounts-json"]).stdout).unwrap().as_array().unwrap().contains(&account);
+        assert_eq!(ready(), name == "copilot");
         let login = run(&["--login", name]);
         assert!(login.status.success(), "{name} {}", String::from_utf8_lossy(&login.stderr));
+        assert!(ready());
+        // Codex names the models of the plan. The picker offers no others.
+        if name == "codex" {
+            let listed = run(&["--models-json", "--provider", "chatgpt"]);
+            assert_eq!(String::from_utf8_lossy(&listed.stdout).trim(), json!([{"id":"plan-model", "created":null}]).to_string());
+        }
         let out = run(&["--subscription",name,"--model","example","--max-turns","3","set variable"]);
         assert!(out.status.success(), "{name} {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(),"account done");

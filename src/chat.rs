@@ -42,9 +42,11 @@ pub fn messages(system: &str, history: &[Value]) -> Vec<Value> {
         let mut next = json!({"role": msg["role"]});
         let mut text = Vec::new();
         let mut calls = Vec::new();
+        let mut images = Vec::new();
         for block in blocks {
             match block["type"].as_str() {
                 Some("text") => text.push(block["text"].as_str().unwrap_or_default()),
+                Some("image") => images.push(json!({"type":"image_url", "image_url":{"url":crate::image::url(block)}})),
                 Some("tool_result") => out.push(json!({
                     "role": "tool", "tool_call_id": block["tool_use_id"], "content": block["content"]
                 })),
@@ -70,7 +72,11 @@ pub fn messages(system: &str, history: &[Value]) -> Vec<Value> {
                 _ => {}
             }
         }
-        if !text.is_empty() || !calls.is_empty() {
+        if !images.is_empty() {
+            images.insert(0, json!({"type":"text", "text":text.join("\n")}));
+            next["content"] = json!(images);
+            out.push(next);
+        } else if !text.is_empty() || !calls.is_empty() {
             next["content"] = json!(text.join("\n"));
             if !calls.is_empty() {
                 next["tool_calls"] = Value::Array(calls);

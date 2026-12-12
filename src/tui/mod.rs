@@ -55,8 +55,29 @@ impl Editor {
     }
 }
 
+// Terminals paste dropped files as shell-escaped paths.
+fn dropped(text: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut chars = text.trim().chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '\\') => word.extend(chars.next()),
+            (None, ' ') => paths.extend((!word.is_empty()).then(|| std::mem::take(&mut word))),
+            _ => word.push(c),
+        }
+    }
+    paths.extend((!word.is_empty()).then_some(word));
+    paths
+}
+
 struct App {
     args: Args,
+    /// Images that go with the next message.
+    images: Vec<Value>,
     worker: Option<Worker>,
     editor: Editor,
     messages: Vec<(&'static str, String)>,
@@ -101,7 +122,16 @@ impl App {
         let input = if commands { input } else { "" };
         match input {
             "/exit" | "/quit" => return Ok(false),
-            "/help" => self.push("Cody", "/login   ·   /model provider/model   ·   /new   ·   /quit\nAlt+Enter  New line     ↑ ↓  History     PgUp PgDn  Scroll\nEnter  Send or steer   Esc  Cancel at the next action"),
+            "/help" => self.push("Cody", "/login   ·   /model provider/model   ·   /image path   ·   /new   ·   /quit\nAlt+Enter  New line     ↑ ↓  History     PgUp PgDn  Scroll\nEnter  Send or steer   Esc  Cancel at the next action"),
+            "/image" => self.push("Cody", "Drop an image on the terminal or type /image path. It goes with your next message."),
+            _ if input.starts_with("/image ") => {
+                for path in dropped(&input[7..]) {
+                    match crate::image::read(&path) {
+                        Ok(image) => self.images.push(image),
+                        Err(e) => self.push("Error", e),
+                    }
+                }
+            }
             "/new" if !self.busy => {
                 self.worker = None;
                 self.args.resume = None;
@@ -155,9 +185,15 @@ impl App {
                     self.start()?;
                 }
                 let method = if self.busy { "steer" } else { "prompt" };
-                self.worker.as_mut().unwrap().send(method, json!({"text":text}))?;
+                let images: Vec<&str> = self.images.iter().map(crate::image::data).collect();
+                self.worker.as_mut().unwrap().send(method, json!({"text":text, "images":images}))?;
                 self.editor.history.push(text.clone());
-                self.push("You", text);
+                let sent = match self.images.drain(..).count() {
+                    0 => text,
+                    1 => format!("{text}\n[1 image]"),
+                    n => format!("{text}\n[{n} images]"),
+                };
+                self.push("You", sent);
                 self.busy = true;
                 self.status = "Thinking".into();
             }
@@ -187,6 +223,9 @@ impl App {
         } else if msg["id"] == "prompt" {
             let r = &msg["result"];
             let reason = r["exit_reason"].as_str().unwrap_or("stopped");
+            if let Some(error) = r["error"].as_str() {
+                self.push("Error", error);
+            }
             self.busy = false;
             self.pending = None;
             self.status = if reason == "done" {
@@ -256,7 +295,12 @@ impl App {
         if let Event::Paste(s) = &event
             && self.pending.is_none()
         {
-            self.editor.insert(&s.replace("\r\n", "\n").replace('\r', "\n"));
+            // Text that names only image files attaches them.
+            let images: Result<Vec<_>, _> = dropped(s).iter().map(|path| crate::image::read(path)).collect();
+            match images {
+                Ok(images) if !images.is_empty() => self.images.extend(images),
+                _ => self.editor.insert(&s.replace("\r\n", "\n").replace('\r', "\n")),
+            }
         }
         let Event::Key(k) = event else { return Ok(true) };
         if k.kind == KeyEventKind::Release {
@@ -303,6 +347,7 @@ impl App {
             }
             Esc => {
                 e.take();
+                self.images.clear();
                 self.scroll = 0;
             }
             _ => {}
@@ -311,13 +356,24 @@ impl App {
     }
 }
 
-pub fn run(mut args: Args) -> io::Result<i32> {
+/// Run the chat. A newer release found meanwhile is installed once the screen is restored.
+pub fn run(args: Args) -> io::Result<i32> {
+    let update = crate::update::background();
+    let code = chat(args);
+    if let Some(line) = crate::update::finish(update) {
+        println!("{line}");
+    }
+    code
+}
+
+fn chat(mut args: Args) -> io::Result<i32> {
     let directory = std::env::current_dir()?.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let model = Provider::resolve(args.provider.clone(), args.model.clone(), args.base_url.clone())
         .map(|p| format!("{} / {}", p.name, p.model))
         .unwrap_or_else(|_| "/model".into());
     let first = std::mem::take(&mut args.task);
     let mut app = App {
+        images: std::mem::take(&mut args.images),
         args,
         directory,
         model,
@@ -367,5 +423,11 @@ mod tests {
         editor.recall(false);
         assert_eq!(editor.take(), "aβ\n界");
         assert_eq!(editor.cursor, 0);
+    }
+
+    #[test]
+    fn dropped_files_are_shell_escaped_paths() {
+        assert_eq!(dropped(" /tmp/a\\ b.png '/tmp/c d.png' \"e.png\"  f.png\n"), ["/tmp/a b.png", "/tmp/c d.png", "e.png", "f.png"]);
+        assert!(dropped("  ").is_empty());
     }
 }

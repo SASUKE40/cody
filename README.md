@@ -23,7 +23,7 @@ Linux or macOS CLI (x86-64 or ARM64) with Python 3 and curl.
 curl -fsSL https://github.com/SASUKE40/cody/releases/latest/download/install.sh | sh
 ```
 
-Add `~/.local/bin` to your `PATH` if necessary. You can also [build from source](docs/reference.md#build-from-source).
+Add `~/.local/bin` to your `PATH` if necessary. Cody [updates itself](docs/reference.md#update). You can also [build from source](docs/reference.md#build-from-source).
 
 ## Run
 
