@@ -162,6 +162,9 @@ pub fn lock(state: &Path) -> Result<fs::File, String> {
         }
     }
     let file = fs::OpenOptions::new().create(true).read(true).append(true).open(state.join("run.lock")).map_err(|e| e.to_string())?;
-    file.try_lock().map_err(|e| format!("cannot lock run state, use a separate --state-dir: {e}"))?;
+    file.try_lock().map_err(|e| match e {
+        fs::TryLockError::WouldBlock => "Another Cody is running in this folder. Quit it first, or give this one its own --state-dir.".to_owned(),
+        fs::TryLockError::Error(e) => format!("cannot lock run state, use a separate --state-dir: {e}"),
+    })?;
     Ok(file)
 }
