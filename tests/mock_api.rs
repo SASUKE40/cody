@@ -783,6 +783,38 @@ fn rpc_status_steering_and_result() {
     assert!(tool_result_text(&seen.lock().unwrap()[1].1).contains("new direction"));
 }
 
+#[test]
+fn a_second_chat_in_a_folder_keeps_its_own_run_files() {
+    use std::{path::Path, process::Stdio};
+    let (addr, _) = serve(vec![final_reply(), final_reply()]);
+    let state = tempdir();
+    let prompt = json!({"jsonrpc":"2.0","id":1,"method":"prompt","params":{"text":"hello"}});
+    let chat = || agent(&state, &addr).arg("--rpc").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    // The first chat has answered and stays open, so the folder is still its own.
+    let mut first = chat();
+    let mut open = first.stdin.take().unwrap();
+    writeln!(open, "{prompt}").unwrap();
+    let mut reply = String::new();
+    BufReader::new(first.stdout.take().unwrap()).read_line(&mut reply).unwrap();
+    assert!(reply.contains(r#""final_message":"OK""#), "{reply}");
+    let mut second = chat();
+    writeln!(second.stdin.take().unwrap(), "{prompt}").unwrap();
+    let out = second.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains(r#""final_message":"OK""#));
+    let folder = Path::new(&state);
+    for summary in ["summary.json", "chat-2/summary.json"] {
+        assert!(folder.join(summary).exists(), "{summary}");
+    }
+    assert!(!folder.join("chat-2/sessions").exists());
+    assert_eq!(std::fs::read_dir(folder.join("sessions")).unwrap().count(), 2);
+    // A script reads a one-shot run's files from the state directory, so that run waits its turn.
+    let once = agent(&state, &addr).arg("hello").output().unwrap();
+    assert_eq!(once.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&once.stderr).contains("Another Cody is running in this folder"));
+    drop(open);
+    first.wait().unwrap();
+}
+
 fn events(list: Vec<Value>) -> Value {
     Value::String(list.into_iter().map(|event| format!("data: {event}\n\n")).collect())
 }

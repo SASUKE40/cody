@@ -103,7 +103,7 @@ cody --session 0a13 "Show the diff"
 
 - During a run, type an instruction to steer the next action. Cody skips pending calls from the superseded reply. `/cancel` stops the run, and `/exit` closes the prompt. Input takes effect between actions. It cannot interrupt an HTTP request or a shell command in progress.
 - Interactive terminals stream by default. For a single task, use `--stream` to see text on stderr while keeping the accepted answer on stdout. Streamed text is provisional until the run finishes. Tool arguments must arrive in full before execution.
-- `--continue` loads the newest checkpoint, `--resume` opens a numbered list, and `--session` accepts an ID or unique prefix. The ID appears on stderr and in `summary.json`. Use the same working directory and state directory. Only one live run can use a state directory.
+- `--continue` loads the newest checkpoint, `--resume` opens a numbered list, and `--session` accepts an ID or unique prefix. The ID appears on stderr and in `summary.json`. Use the same working directory and state directory. A second chat in the same folder works alongside the first. A second one-shot run waits its turn: it stops with an error while another Cody is using the state directory.
 - Resuming restores messages and model selection. Python starts fresh. Cody never replays the saved commands. If a batch was interrupted, inspect the files for partial changes. Checkpoints do not snapshot or roll back files.
 - Supply credentials and any custom endpoint again. Use the original sandbox and approval flags. Reapply skills, extensions and budget flags on each launch. A new process starts fresh usage counters.
 
@@ -171,6 +171,8 @@ Cody writes these files to the state directory (default `.cody`):
 | `summary.json` | Tokens, cost, turns and stop reason |
 | `context.json` | The history that the model can change |
 | `sessions/<id>.json` | Atomic conversation checkpoint, including task and pending action information |
+
+A chat that starts while another Cody is using the state directory keeps the first four files in `chat-2` (then `chat-3`, up to `chat-9`) inside it. Its checkpoint still goes in `sessions`, so `--continue` and `--resume` find every chat.
 
 ## Evaluate
 

@@ -299,11 +299,12 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         return Err("no known pricing for this model, use --token-budget".into());
     }
     let state_dir = std::fs::canonicalize(&args.state_dir).map_err(|e| e.to_string())?;
-    let _lock = session::lock(&state_dir)?;
-    let context_path = state_dir.join("context.json");
-    let trajectory = state_dir.join("trajectory.jsonl");
+    let (run_dir, _lock) = session::lock(&state_dir, args.interactive || args.rpc)?;
+    let context_path = run_dir.join("context.json");
+    let trajectory = run_dir.join("trajectory.jsonl");
     std::fs::write(&context_path, serde_json::to_vec(&session.history).unwrap()).map_err(|e| e.to_string())?;
-    let execution = execution::Execution { mode: args.mode, python: args.python, state: state_dir.clone(), extensions };
+    let execution =
+        execution::Execution { mode: args.mode, python: args.python, state: state_dir, context: context_path.clone(), extensions };
     execution.check()?;
     let mut py = python::Python::new(execution, Duration::from_secs(args.code_timeout));
     let tools = json!([tool_def(args.code_timeout)]);
@@ -319,7 +320,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         &json!({"type": "task", "session_id":id, "resumed":session.resumed, "task": args.task, "provider": client.provider.name, "model": model, "effort": effort_mode}),
     );
     let priced = price.is_some();
-    let mut atif = atif::Trajectory::new(state_dir.join("trajectory.json"), model, effort_mode, &tools);
+    let mut atif = atif::Trajectory::new(run_dir.join("trajectory.json"), model, effort_mode, &tools);
     atif.push("system", json!({"message": system}));
     atif.push("user", json!({"message": args.task}));
     atif.save();
@@ -343,7 +344,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             "final_message": final_text,
             "error": error,
         });
-        let _ = std::fs::write(state_dir.join("summary.json"), serde_json::to_string_pretty(&summary).unwrap());
+        let _ = std::fs::write(run_dir.join("summary.json"), serde_json::to_string_pretty(&summary).unwrap());
         ui.finish(reason, final_text, &summary);
         eprintln!("[cody] {reason}: {}", status_line(turn, totals, price.is_some(), start));
     };
@@ -568,7 +569,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
                 Some(_) => (format!("unknown tool {}; the only tool is code", call["name"]), true),
                 None => ("missing string field `code`".to_string(), true),
             };
-            let output = clip_output(output, &state_dir, &format!("turn{turn}-{i}.txt"));
+            let output = clip_output(output, &run_dir, &format!("turn{turn}-{i}.txt"));
             let output = if output.is_empty() { "(no output)".to_string() } else { output };
             if args.rpc && args.ask {
                 ui::event(true, "tool_result", json!({"id":id,"output":output,"is_error":is_error}));
