@@ -15,22 +15,16 @@
     <symbol id="folder" viewBox="0 0 24 24"><path d="M3 7V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"/></symbol>
     <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
     <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
-    <symbol id="chat" viewBox="0 0 24 24"><path d="M20 11a8.5 8.5 0 0 1-12 8L3 20l1-5a8.5 8.5 0 1 1 16-4Z"/></symbol>
     <symbol id="tune" viewBox="0 0 24 24"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></symbol>
     <symbol id="moon" viewBox="0 0 24 24"><path d="M20.8 13A9 9 0 0 1 11 3.2 9 9 0 1 0 20.8 13Z"/></symbol>
     <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
-    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4 4 8 8 10 4-2 8-6 8-10V6zM9 12l2 2 4-4"/></symbol>
-    <symbol id="layers" viewBox="0 0 24 24"><path d="m12 2 9 5-9 5-9-5zM3 12l9 5 9-5M3 17l9 5 9-5"/></symbol>
     <symbol id="arrow" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
     <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol>
-    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></symbol>
-    <symbol id="test" viewBox="0 0 24 24"><path d="M8 3h8M10 3v7L4 19q-1 2 1 2h14q2 0 1-2l-6-9V3M8 14h8"/></symbol>
-    <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
     <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
   </svg>
   <aside>
     <div class="brand"><img src="icon.png" width="32" height="32" alt="">Cody</div>
-    <button id="new" class="primary"><svg><use href="#plus"/></svg>New chat<kbd></kbd></button>
+    <button id="new"><svg><use href="#plus"/></svg>New chat</button>
     <label class="search"><svg><use href="#search"/></svg><input id="filter" type="search" placeholder="Search chats" aria-label="Search chats"></label>
     <nav id="history" aria-label="Project chats"></nav>
     <div class="bottom">
@@ -54,16 +48,15 @@
       <form id="composer">
         <textarea id="prompt" aria-label="Message Cody" placeholder="Ask Cody anything…" rows="3" required></textarea>
         <div class="toolbar">
-          <button id="model" type="button"><svg><use href="#layers"/></svg><span>Choose model</span><svg class="small"><use href="#down"/></svg></button>
-          <span class="policy" title="Cody asks before running each Python call with your permissions."><svg><use href="#shield"/></svg>Ask first</span>
+          <button id="model" type="button"><span>Choose model</span><svg class="small"><use href="#down"/></svg></button>
           <button id="send" class="primary" aria-label="Send" title="Send (Enter)"><svg><use href="#arrow"/></svg></button>
           <button id="stopTask" type="button" aria-label="Stop task" title="Stop at the next action" hidden><svg><use href="#stop"/></svg></button>
         </div>
       </form>
       <div class="suggestions">
-        <button data-task="Explain how this project is organized and where to start."><svg><use href="#book"/></svg>Explore project</button>
-        <button data-task="Run the tests and fix any failures."><svg><use href="#test"/></svg>Fix failing tests</button>
-        <button data-task="Review the current changes for bugs and missing tests."><svg><use href="#code"/></svg>Review changes</button>
+        <button data-task="Explain how this project is organized and where to start.">Explore project</button>
+        <button data-task="Run the tests and fix any failures.">Fix failing tests</button>
+        <button data-task="Review the current changes for bugs and missing tests.">Review changes</button>
       </div>
     </div>
   </main>

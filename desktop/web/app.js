@@ -139,7 +139,6 @@ function renderSessions() {
     const date = item.updated >= today ? "Today" : "Earlier";
     if (group !== date) history.append(element("p", "", group = date));
     const button = element("button");
-    button.innerHTML = '<svg><use href="#chat"/></svg>';
     button.append(element("span", "", item.task));
     button.title = item.task;
     button.disabled = busy;
@@ -510,7 +509,7 @@ document.onkeydown = e => {
 };
 
 async function init() {
-  $("kbd").textContent = navigator.platform.includes("Mac") ? "⌘ N" : "Ctrl N";
+  $("#new").title = navigator.platform.includes("Mac") ? "New chat (⌘N)" : "New chat (Ctrl+N)";
   project = await call("Workspace");
   if (project.path) {
     $("#project span").textContent = project.name;

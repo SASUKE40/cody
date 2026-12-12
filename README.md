@@ -1,15 +1,19 @@
-# <img src="docs/assets/logo.svg" width="40" height="40" alt="" align="top"> Cody
+<div align="center">
 
-[![Latest release](https://img.shields.io/github/v/release/SASUKE40/cody?color=3155ed)](https://github.com/SASUKE40/cody/releases/latest)
-[![Rust](https://img.shields.io/badge/Rust-edition_2024-995231?logo=rust)](Cargo.toml)
-[![One tool](https://img.shields.io/badge/one_tool-code-3155ed)](docs/reference.md#how-it-works)
-[![GitHub stars](https://img.shields.io/github/stars/SASUKE40/cody?style=flat)](https://github.com/SASUKE40/cody/stargazers)
+<img src="docs/assets/logo.svg" width="64" height="64" alt="">
+
+# Cody
 
 A Rust coding agent built around one persistent Python session.
 
-[Website](https://sasuke40.github.io/cody/) · [Desktop](desktop/README.md) · [Docs](docs/reference.md) · [Build from source](docs/reference.md#build-from-source) · [Benchmarks](docs/reference.md#compare-cody-and-pi) · [TLA+ model](spec/README.md)
+[![Latest release](https://img.shields.io/github/v/release/SASUKE40/cody?color=14171f&label=release)](https://github.com/SASUKE40/cody/releases/latest)
+[![GitHub stars](https://img.shields.io/github/stars/SASUKE40/cody?color=14171f&style=flat)](https://github.com/SASUKE40/cody/stargazers)
 
-## Quick start
+[Website](https://sasuke40.github.io/cody/) · [Desktop](desktop/README.md) · [Docs](docs/reference.md) · [Benchmarks](docs/reference.md#compare-cody-and-pi) · [TLA+ model](spec/README.md)
+
+</div>
+
+## Install
 
 Linux or macOS (x86-64 or ARM64) with Python 3 and curl.
 
@@ -17,19 +21,19 @@ Linux or macOS (x86-64 or ARM64) with Python 3 and curl.
 curl -fsSL https://github.com/SASUKE40/cody/releases/latest/download/install.sh | sh
 ```
 
-Add `~/.local/bin` to your `PATH` if needed. [View providers](docs/reference.md#choose-a-model) with `cody --providers`.
+Add `~/.local/bin` to your `PATH` if necessary. You can also [build from source](docs/reference.md#build-from-source).
 
-**Use an isolated workspace.** Cody runs code with your permissions. [`--ask`](docs/reference.md#permissions) prompts before each tool call.
+## Run
+
+> [!WARNING]
+> Cody runs code with your permissions. Use an isolated workspace. [`--ask`](docs/reference.md#permissions) prompts before each tool call.
 
 ```sh
-# With GEMINI_API_KEY set
-cody --ask --provider gemini "Fix the failing test"
-
-# With Ollama running and qwen3 installed
-cody --ask --model ollama/qwen3 "Explain this project"
+cody --ask --provider gemini "Fix the failing test"   # GEMINI_API_KEY set
+cody --ask --model ollama/qwen3 "Explain this project" # Ollama with qwen3
 ```
 
-Run `cody` to chat or [`cody --continue`](docs/reference.md#sessions-and-steering) to resume.
+Run `cody` to chat. Run [`cody --continue`](docs/reference.md#sessions-and-steering) to resume. Run `cody --providers` to [show the providers](docs/reference.md#choose-a-model).
 
 ## Star history
 
