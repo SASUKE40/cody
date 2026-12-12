@@ -71,6 +71,19 @@ def build():
         with tarfile.open(archive, "w:gz") as out:
             for path in (gui, engine):
                 out.add(path, path.name)
+    # Verify both executables made it into the exact archive we distribute.
+    if system == "linux":
+        with tarfile.open(archive) as check:
+            for path in (gui, engine):
+                item = check.getmember(path.name)
+                if not item.mode & 0o111 or check.extractfile(item).read() != path.read_bytes():
+                    raise RuntimeError(f"Invalid archive entry for {path.name}")
+    else:
+        with zipfile.ZipFile(archive) as check:
+            for path in (gui, engine):
+                name = path.relative_to(OUT).as_posix() if system == "macos" else path.name
+                if check.read(name) != path.read_bytes():
+                    raise RuntimeError(f"Invalid archive entry for {name}")
     print(archive)
 
 

@@ -168,7 +168,9 @@ func (d *Desktop) prompt(ctx context.Context, s Settings, text string, events fu
 	d.busy = true
 	err := w.send("prompt", map[string]string{"text": text})
 	d.mu.Unlock()
+	closed := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
+		defer close(closed)
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		if d.agent == w && d.busy {
@@ -179,7 +181,10 @@ func (d *Desktop) prompt(ctx context.Context, s Settings, text string, events fu
 	if err == nil {
 		result, err = w.read(events)
 	}
-	stop()
+	if !stop() {
+		// A late cancellation must not close the next prompt's interpreter.
+		<-closed
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.busy = false

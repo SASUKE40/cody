@@ -104,7 +104,10 @@ pre, code { font: 13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
 code { padding: 1px 4px; background: var(--hover); border-radius: 4px; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 15px; margin: 8px 0; border-radius: 9px; background: #141a2b; color: #edf1ff; }
 details { border: 1px solid var(--line); border-radius: 12px; padding: 12px 15px; background: var(--panel); margin: 12px 0; }
-summary { cursor: pointer; font-weight: 600; }
+summary { cursor: pointer; display: flex; align-items: center; gap: 10px; font-weight: 600; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: ""; width: 6px; height: 6px; border: solid var(--sub); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+details[open] summary::before { transform: rotate(45deg); }
 details pre { max-height: 300px; overflow-y: auto; }
 details .row { justify-content: end; margin-top: 10px; }
 details .output { background: var(--rail); color: var(--ink); }

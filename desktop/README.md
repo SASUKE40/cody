@@ -4,7 +4,7 @@
 
 ## Run
 
-Download your platform's artifact from [Cody Desktop builds](https://github.com/SASUKE40/cody/actions/workflows/desktop.yml). Extract both the artifact and its archive. Keep the executables together. Install Python 3 on your PATH.
+Download your platform's artifact from [Cody Desktop builds](https://github.com/SASUKE40/cody/actions/workflows/desktop.yml). Extract the archive. Keep the executables together. Install Python 3 on your PATH.
 
 | Platform | Open | Requires |
 | --- | --- | --- |

@@ -56,12 +56,13 @@ function fillProvider() {
   $("#endpoint").hidden = p.name !== "custom";
   $("#baseURL").disabled = $("#endpoint").hidden;
   $("#baseURL").required = !$("#endpoint").hidden;
+  $("#baseURL").setCustomValidity("");
   $("#baseURL").value = profile?.baseURL || "";
   $("#keyLabel").textContent = p.key;
   $("#key").value = profile?.key || "";
   $("#key").required = !p.optional && !p.configured;
   $("#key").placeholder = p.configured && p.name !== "custom" ? "Using environment key" :
-    p.optional ? "Optional" : "Kept in memory only";
+    p.optional ? "Optional" : "API key";
 }
 
 function preferences() {
@@ -73,6 +74,11 @@ function preferences() {
 }
 $("#settings").onclick = $("#model").onclick = preferences;
 $("#provider").onchange = fillProvider;
+$("#baseURL").oninput = () => {
+  // A saved key belongs to the endpoint the user entered it for.
+  $("#key").value = "";
+  $("#baseURL").setCustomValidity("");
+};
 $("#close").onclick = () => dialog.close();
 dialog.onclose = () => { $("#key").value = ""; };
 $("#preferences").onsubmit = async e => {
@@ -80,6 +86,14 @@ $("#preferences").onsubmit = async e => {
   const next = { provider: $("#provider").value, model: $("#modelID").value.trim(),
     key: $("#key").value.trim(), baseURL: $("#endpoint").hidden ? "" : $("#baseURL").value.trim() };
   if (!next.model) return $("#modelID").focus();
+  if (next.provider === "custom") {
+    const url = new URL(next.baseURL);
+    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+      $("#baseURL").setCustomValidity("Use an HTTP(S) base URL without credentials, query or fragment.");
+      return $("#baseURL").reportValidity();
+    }
+  }
+  if (Object.keys(next).every(k => next[k] === settings[k])) return dialog.close();
   await call("Reset");
   active = false;
   settings = next;
@@ -176,7 +190,10 @@ function answer(node, text) {
 function tool(code, open) {
   const panel = element("details");
   panel.open = open;
-  panel.append(element("summary", "", "Python"), element("pre", "", code));
+  // Make control and bidirectional override characters visible during review.
+  const source = String(code).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g,
+    c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  panel.append(element("summary", "", "Python"), element("pre", "", source));
   messages.append(panel);
   return panel;
 }
@@ -201,9 +218,14 @@ async function openChat(item) {
   $("main").classList.remove("empty");
   const tools = new Map();
   for (const msg of history) {
+    if (!msg || !["user","assistant"].includes(msg.role)) continue;
     const blocks = Array.isArray(msg.content) ? msg.content : [{type:"text", text:msg.content}];
     for (const b of blocks) {
+      if (!b) continue;
       if (b.type === "text" && typeof b.text === "string") {
+        // The CLI interleaves accounting and restart notes with user messages.
+        if (msg.role === "user" && (/^\[turn \d+ \| context [\d,]+ tokens \| tokens so far:/.test(b.text) ||
+            b.text.startsWith("Session resumed with a fresh Python interpreter. Files persist,"))) continue;
         if (msg.role === "user") messages.append(element("div", "user", b.text));
         else {
           const node = element("div", "answer");
@@ -264,6 +286,7 @@ async function send() {
       status.textContent = "";
       reply.append(params.text);
     } else if (method === "approval") {
+      if (reply) answer(reply, reply.textContent);
       reply = null;
       panel = tool(params.code, true);
       const row = element("div", "row");
@@ -281,6 +304,7 @@ async function send() {
       messages.append(status);
     } else if (method === "tool_result") {
       output(panel, params.output, params.is_error);
+      panel = null;
       status.textContent = "Thinking…";
     }
     if (nearEnd || method === "approval") bottom();
@@ -299,11 +323,15 @@ async function send() {
       result.exit_reason.replaceAll("_"," "));
   } catch (err) {
     active = false;
-    promptBox.value = text;
+    if (status.previousElementSibling?.matches(".user")) {
+      status.previousElementSibling.remove();
+      promptBox.value = text;
+    }
     report(err);
   } finally {
     panel?.querySelector(".row")?.remove();
     status.remove();
+    if (!messages.childElementCount) $("main").classList.add("empty");
     running(false);
     bottom();
     promptBox.focus();
