@@ -90,6 +90,8 @@ Enable `--staged` or select **Inspect, implement, verify** in Desktop settings. 
 
 Each stage takes at least one model turn. A reply without a tool call advances the stage. Only verification returns an answer. A failed `--verify` command returns to implementation once, followed by another verification. Inspection relies on instructions. Use `--readonly` to enforce a read-only workspace and skip implementation.
 
+Staged `--verify` commands get a fresh Python bytecode cache for each check unless you set `PYTHONPYCACHEPREFIX`.
+
 Budgets and turn limits span all stages. Resuming unfinished work restores the current stage with a fresh interpreter and fresh counters. By default Cody continues to use a single loop without stage boundaries.
 
 Open **Stage usage** in Desktop or read the terminal summary. Each visit, including a repair, has its own entry in `summary.json` under `stages` and in the Harbor trajectory under `final_metrics.extra.stages`. Elapsed time includes model calls, approvals and execution. JSON counters separate uncached input, cache reads, cache writes and output. Costs are estimates in USD and are `null` for unpriced models.

@@ -487,6 +487,33 @@ fn staged_verification_allows_one_repair_and_skips_intermediate_checks() {
 }
 
 #[test]
+fn staged_python_verification_sees_same_size_repairs_with_the_same_timestamp() {
+    let dir = tempdir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let write =
+        |value| format!("import os\nwith open('calc.py', 'w') as f: f.write('value = {value}')\nos.utime('calc.py', (100,100))");
+    let (addr, _) = serve(vec![
+        final_reply(),
+        tool_use("wrong", &write(0)),
+        final_reply(),
+        final_reply(),
+        tool_use("repair", &write(1)),
+        final_reply(),
+        final_reply(),
+    ]);
+    let out = agent(".cody", &addr)
+        .current_dir(&dir)
+        .args(["--staged", "--verify", "python3 -c 'import calc; assert calc.value == 1'", "fix"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        stage_names(&read_run(&format!("{dir}/.cody"), "summary")),
+        ["inspect", "implement", "verify", "implement", "verify"]
+    );
+}
+
+#[test]
 fn staged_resume_picks_up_at_the_next_stage_and_keeps_limits_global() {
     let state = tempdir();
     let (addr, seen) = serve(vec![final_reply(); 3]);

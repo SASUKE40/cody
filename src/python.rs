@@ -107,7 +107,7 @@ impl Python {
     }
 
     // Verification never shares mutable globals, cwd or extensions with model code.
-    pub fn verify(&self, command: &str) -> Outcome {
+    pub fn verify(&self, command: &str, staged: bool) -> Outcome {
         let mut worker = Python::new(
             Execution {
                 mode: self.execution.mode,
@@ -117,7 +117,15 @@ impl Python {
             },
             self.timeout,
         );
-        worker.run(&format!("shell({})", serde_json::json!(command)))
+        let check = format!("shell({})", serde_json::json!(command));
+        if !staged {
+            return worker.run(&check);
+        }
+        // A same-size edit within one second can leave a timestamp-based
+        // .pyc valid. Give each check its own cache without touching the project.
+        worker.run(&format!(
+            "import os, tempfile\nwith tempfile.TemporaryDirectory() as cache:\n    os.environ.setdefault('PYTHONPYCACHEPREFIX', cache)\n    {check}"
+        ))
     }
 
     fn request(&mut self, body: serde_json::Value) -> Outcome {

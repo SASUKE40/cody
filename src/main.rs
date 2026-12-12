@@ -537,7 +537,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             }
             if let Some(command) = &args.verify {
                 ui::event(args.rpc, "verify", json!({"turn":turn}));
-                let check = py.verify(command);
+                let check = py.verify(command, args.staged);
                 let output = clip_output(check.output, &state_dir, &format!("verify-{turn}.txt"));
                 append_jsonl(&trajectory, &json!({"type":"verification","turn":turn,"passed":!check.is_error,"output":output}));
                 step["extra"]["verified"] = json!(!check.is_error);
