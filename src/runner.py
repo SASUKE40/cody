@@ -20,13 +20,14 @@ ns = {"__name__": "__main__", "context_path": os.environ.get("CODY_CONTEXT", "")
 
 def read(path, start=1, end=None):
     """Read a UTF-8 file, optionally selecting one-based lines (inclusive)."""
-    from pathlib import Path
+    from itertools import islice
     if start < 1 or (end is not None and end < start):
         raise ValueError("invalid line range")
-    return "".join(Path(path).read_text(encoding="utf-8").splitlines(True)[start-1:end])
+    with open(path, encoding="utf-8") as f:
+        return "".join(islice(f, start - 1, end))
 
 
-def search(pattern, path=".", limit=100):
+def search(pattern, path=".", limit=10):
     """Return regex matches with path and line numbers, skipping binary and generated files."""
     import re
     from pathlib import Path

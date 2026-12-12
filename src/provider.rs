@@ -104,6 +104,19 @@ impl Provider {
         self.name == "anthropic"
     }
 
+    // Compatible servers can reject extra fields. Only opt in known models,
+    // including their unprefixed IDs when routed through a custom gateway.
+    pub fn supports_effort(&self) -> bool {
+        let model = self.model.as_str();
+        self.anthropic()
+            || (matches!(self.name, "gemini" | "custom")
+                && (matches!(model, "gemini-flash-latest" | "gemini-pro-latest")
+                    || model.starts_with("gemini-3")
+                    || model.starts_with("gemini-4")))
+            || (matches!(self.name, "openai" | "custom")
+                && matches!(model, "o3" | "o3-mini" | "o4-mini" | "gpt-5" | "gpt-5-mini" | "gpt-5-nano"))
+    }
+
     pub fn resolve(provider: Option<String>, model: Option<String>, base: Option<String>) -> Result<Self, String> {
         // A CLI provider/endpoint starts a fresh selection. Otherwise load
         // saved defaults. With an explicit provider a slash belongs to the ID.

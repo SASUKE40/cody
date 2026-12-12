@@ -6,6 +6,7 @@ mod chat;
 mod cli;
 mod context;
 mod execution;
+mod preview;
 mod provider;
 mod python;
 mod session;
@@ -17,11 +18,9 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const SYSTEM_PROMPT: &str = "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Follow the project instructions. Check your changes and report any remaining issues.
-
-Tool: code.
-
-After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.";
+const SYSTEM_PROMPT: &str = "You are a coding agent. Follow the project instructions. Use code to inspect only what you need. \
+Start with a focused search, diff or short line range. Expand when needed. Reuse Python variables and print only relevant findings. \
+Check your changes. Finish with a concise reply describing the result and any remaining issues.";
 
 const OUTPUT_LIMIT: usize = 50_000;
 const OUTPUT_KEEP: usize = 20_000;
@@ -75,6 +74,31 @@ impl Totals {
     }
 }
 
+// Start small for short instructions. Increase effort when the work proves
+// more involved, without spending a separate model call to classify the task.
+#[derive(Default)]
+struct Workload {
+    task_chars: usize,
+    rounds: usize,
+    failures: usize,
+}
+
+impl Workload {
+    fn new(task: &str) -> Self {
+        Self { task_chars: task.trim().chars().count(), ..Self::default() }
+    }
+
+    fn effort(&self) -> &'static str {
+        if self.failures >= 2 || self.rounds >= 10 || self.task_chars > 1200 {
+            "high"
+        } else if self.failures > 0 || self.rounds >= 5 || self.task_chars > 240 {
+            "medium"
+        } else {
+            "low"
+        }
+    }
+}
+
 fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
@@ -109,17 +133,13 @@ fn tool_def(timeout: u64) -> Value {
     json!({
         "name": "code",
         "description": format!(
-    "Run Python 3 code in a persistent interpreter: variables, imports and the working directory carry over between calls. \
-    Everything written to stdout/stderr, including by subprocesses, is returned; if the last statement is an expression, its repr is printed. \
-Helpers: read(path, start=1, end=None) returns lines, search(regex, path='.') returns matches, edit(path, old, new) replaces one exact match, shell(command, check=True, timeout=None) prints output and raises on failure. You can also use normal Python.
+    "Run persistent Python 3. Captures stdout, stderr and the last expression's repr. Timeout ({timeout}s) resets Python. \
+    Use search(pattern, path='.', limit=10) for up to limit regex matches, read(path, start=1, end=None) for inclusive lines, \
+edit(path, old, new) for one exact replacement and shell(command, *, check=True, timeout=None) to print output and raise on failure.
 
-Context: the variable `context_path` names a JSON file holding the conversation as user and assistant messages in Cody's content-block format, \
-    up to but not including your current turn. Overwrite that file with a new array to replace what you will see from the next turn on, \
-    for example to summarize old turns and free context. The array must start and end with a user message, and every tool_use must keep its tool_result. \
-Your current turn and the results of this call are appended after it.
-
-Each call times out after {timeout}s; on timeout the interpreter is restarted and its state is lost. \
-    Output longer than {OUTPUT_LIMIT} characters is cut to its head and tail, and the full text is saved to a file whose path is given."),
+Large or repeated results are abbreviated. Use context_path to inspect omitted text. This JSON file holds prior user and assistant messages \
+    as content blocks. Outputs over {OUTPUT_LIMIT} characters include a file reference when saved. \
+    To compact history, overwrite it with an array starting and ending with user, preserving tool_use/result pairs. The current turn is appended afterward."),
         "input_schema": {
             "type": "object",
             "properties": {"code": {"type": "string", "description": "Python source to execute."}},
@@ -181,7 +201,8 @@ fn clip_output(out: String, state_dir: &Path, name: &str) -> String {
     let head: String = chars[..OUTPUT_KEEP].iter().collect();
     let tail: String = chars[chars.len() - OUTPUT_KEEP..].iter().collect();
     let note = if saved { format!("full output saved to {}", path.display()) } else { "full output could not be saved".into() };
-    format!("{head}\n\n[... {} characters cut; {note} ...]\n\n{tail}", chars.len() - 2 * OUTPUT_KEEP)
+    // Keep the file reference visible in the shorter preview sent to the model.
+    format!("[{note}]\n{head}\n\n[... {} characters cut ...]\n\n{tail}", chars.len() - 2 * OUTPUT_KEEP)
 }
 
 fn append_jsonl(path: &Path, v: &Value) {
@@ -244,7 +265,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
     let client = api::Client::new(provider, args.fallbacks, args.stream, args.rpc);
     let model = &client.provider.model;
     let anthropic = client.provider.anthropic();
-    let effort = anthropic.then_some(args.effort.as_str());
+    let mut effort_mode = client.provider.supports_effort().then_some(args.effort.as_str());
     let price = if anthropic { pricing(model) } else { None };
     if args.budget.is_some() && price.is_none() {
         return Err("no known pricing for this model, use --token-budget".into());
@@ -267,10 +288,10 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
     eprintln!("[cody] session {id}  {}/{model}  {}", client.provider.name, args.mode.name());
     append_jsonl(
         &trajectory,
-        &json!({"type": "task", "session_id":id, "resumed":session.resumed, "task": args.task, "provider": client.provider.name, "model": model, "effort": effort}),
+        &json!({"type": "task", "session_id":id, "resumed":session.resumed, "task": args.task, "provider": client.provider.name, "model": model, "effort": effort_mode}),
     );
     let priced = price.is_some();
-    let mut atif = atif::Trajectory::new(state_dir.join("trajectory.json"), model, effort, &tools);
+    let mut atif = atif::Trajectory::new(state_dir.join("trajectory.json"), model, effort_mode, &tools);
     atif.push("system", json!({"message": system}));
     atif.push("user", json!({"message": args.task}));
     atif.save();
@@ -297,6 +318,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
     };
 
     let mut turn = 0u64;
+    let mut workload = Workload::new(&args.task);
     let mut verification_failed = false;
     let mut recoveries = 0;
     let mut truncations = 0;
@@ -312,7 +334,26 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             return Ok(3);
         }
         turn += 1;
-        let resp = match client.create(&system, &session.history, &tools, args.max_tokens, effort) {
+        let mut effort = match effort_mode {
+            Some("auto") if verification_failed => Some("high"),
+            Some("auto") => Some(workload.effort()),
+            fixed => fixed,
+        };
+        let request = |level| client.create(&system, &session.history, &tools, args.max_tokens, level);
+        let mut response = request(effort);
+        if let Err(error) = &response
+            && !anthropic
+            && effort_mode == Some("auto")
+            && (error.starts_with("HTTP 400:") || error.starts_with("HTTP 422:"))
+            && error.contains("reasoning_effort")
+        {
+            // A gateway rejected the optional field. Retry without it once
+            // and use the server default for the rest of this session.
+            effort_mode = None;
+            effort = None;
+            response = request(None);
+        }
+        let resp = match response {
             Ok(r) => r,
             Err(e) => {
                 let error = e.to_lowercase();
@@ -356,7 +397,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         };
         recoveries = 0;
         let call_cost = totals.add(&resp["usage"], price);
-        append_jsonl(&trajectory, &json!({"type": "response", "turn": turn, "response": resp}));
+        append_jsonl(&trajectory, &json!({"type": "response", "turn": turn, "effort": effort, "response": resp}));
         let content = resp["content"].as_array().cloned().unwrap_or_default();
         let stop = resp["stop_reason"].as_str().unwrap_or("");
         let text: String =
@@ -384,7 +425,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             "reasoning_content": if thinking.is_empty() { Value::Null } else { json!(thinking.join("\n")) },
             "metrics": atif::step_metrics(&resp["usage"], call_cost),
             "llm_call_count": 1,
-            "extra": {"turn": turn, "message_id": resp["id"], "stop_reason": stop},
+            "extra": {"turn": turn, "message_id": resp["id"], "stop_reason": stop, "status": status},
         });
 
         let total_tokens = totals.input + totals.output + totals.cache_read + totals.cache_write;
@@ -422,11 +463,8 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             }
             let note = "Your last reply hit the output token limit and was cut off; no tool call was run.";
             session.history.push(json!({"role": "assistant", "content": kept}));
-            session.history.push(json!({"role": "user", "content": [
-                {"type": "text", "text": note},
-                {"type": "text", "text": status},
-            ]}));
-            step["observation"] = json!({"results": [{"content": note}, {"content": status}]});
+            context::note(&mut session.history, note);
+            step["observation"] = json!({"results": [{"content": note}]});
             atif.push("agent", step);
             atif.set_totals(&totals.atif(priced), json!({"turns": turn}));
             atif.save();
@@ -485,6 +523,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             };
             context::note(&mut session.history, &next);
             atif.push("user", json!({"message":next}));
+            workload = Workload::new(&next);
             verification_failed = false;
             continue;
         }
@@ -557,6 +596,10 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             Err(e) => notes.push(format!("[context file unreadable, history unchanged: {e}]")),
         }
 
+        workload.rounds += 1;
+        if results.iter().any(|r| r["is_error"] == true && r["content"] != "Permission denied by user.") {
+            workload.failures += 1;
+        }
         append_jsonl(&trajectory, &json!({"type": "tool_results", "turn": turn, "results": results}));
         step["tool_calls"] = calls
             .iter()
@@ -565,12 +608,12 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
                 json!({"tool_call_id": c["id"], "function_name": c["name"], "arguments": arguments})
             })
             .collect();
-        // What the model sees next: each tool result, then the framework's notes and status line.
+        // Retain the original results in the trajectory and the editable conversation.
         let mut observed: Vec<Value> = results
             .iter()
             .map(|r| json!({"source_call_id": r["tool_use_id"], "content": r["content"], "extra": {"is_error": r["is_error"]}}))
             .collect();
-        observed.extend(notes.iter().chain([&status]).map(|n| json!({"content": n})));
+        observed.extend(notes.iter().map(|n| json!({"content": n})));
         step["observation"] = json!({"results": observed});
         atif.push("agent", step);
         atif.set_totals(&totals.atif(priced), json!({"turns": turn}));
@@ -581,7 +624,6 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         for n in notes {
             user_content.push(json!({"type": "text", "text": n}));
         }
-        user_content.push(json!({"type": "text", "text": status}));
         session.history.push(json!({"role": "user", "content": user_content}));
         if cancelled {
             session.save().map_err(|e| e.to_string())?;

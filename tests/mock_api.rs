@@ -111,13 +111,20 @@ print("had", len(msgs), "messages")
     assert!(headers.contains("anthropic-beta:"));
     let reqs: Vec<_> = requests.iter().map(|(_, body)| body).collect();
     assert_eq!(reqs.len(), 6);
+    for req in &reqs {
+        assert_eq!(req["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(req["tools"][0]["name"], "code");
+        assert!(!req["messages"].to_string().contains("[turn "));
+    }
     assert_eq!(reqs[0]["model"], "claude-opus-5-5");
     assert_eq!(reqs[0]["thinking"]["block_binding"]["prefix_mismatch_behavior"], "drop_block");
     assert!(reqs[0]["system"][0]["text"].as_str().unwrap().starts_with("You are a coding agent."));
 
     let r1 = tool_result_text(reqs[1]);
     assert!(r1.contains(r#""content":"2\n""#), "{r1}");
-    assert!(r1.contains("[turn 1 | context 1,160 tokens"), "{r1}");
+    assert_eq!(reqs[0]["output_config"]["effort"], "low");
+    assert_eq!(reqs[4]["output_config"]["effort"], "medium");
+    assert_eq!(reqs[5]["output_config"]["effort"], "high");
 
     // After compaction: summary + assistant(t2) + user(result) only.
     let m2 = reqs[2]["messages"].as_array().unwrap();
@@ -160,7 +167,10 @@ print("had", len(msgs), "messages")
     assert_eq!(s2["tool_calls"][0]["arguments"]["code"], "print(1 + 1)\nx = 5");
     assert_eq!(s2["observation"]["results"][0]["source_call_id"], "t1");
     assert_eq!(s2["observation"]["results"][0]["content"], "2\n");
-    assert!(s2["observation"]["results"][1]["content"].as_str().unwrap().starts_with("[turn 1 |"));
+    assert_eq!(s2["observation"]["results"].as_array().unwrap().len(), 1);
+    assert!(s2["extra"]["status"].as_str().unwrap().starts_with("[turn 1 | context 1,160 tokens"));
+    assert_eq!(s2["reasoning_effort"], "low");
+    assert_eq!(steps[7]["reasoning_effort"], "high");
     assert_eq!(s2["metrics"]["prompt_tokens"], 1110);
     assert_eq!(s2["metrics"]["cached_tokens"], 1000);
     assert_eq!(steps[3]["extra"]["context_replaced"]["messages_after"], 1);
@@ -239,10 +249,13 @@ fn chat_completions_tool_round_trip() {
     assert!(!headers.contains("anthropic") && !headers.contains("x-api-key"));
     assert_eq!(body["model"], "test-model");
     assert_eq!(body["max_completion_tokens"], 200);
-    for key in ["system", "thinking", "output_config", "cache_control", "fallbacks", "max_tokens"] {
+    for key in ["system", "thinking", "output_config", "reasoning_effort", "cache_control", "fallbacks", "max_tokens"] {
         assert!(body.get(key).is_none(), "{key}");
     }
-    assert_eq!(body["tools"][0]["function"]["name"], "code");
+    for (_, req) in requests.iter() {
+        assert_eq!(req["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(req["tools"][0]["function"]["name"], "code");
+    }
     assert_eq!(body["tools"][0]["function"]["parameters"]["required"], json!(["code"]));
     let m = &requests[1].1["messages"];
     assert_eq!(m[0]["role"], "system");
@@ -251,8 +264,7 @@ fn chat_completions_tool_round_trip() {
     assert_eq!(m[2]["reasoning_content"], "plan");
     assert_eq!(m[3]["tool_call_id"], "first");
     assert_eq!(m[4], json!({"role":"tool", "tool_call_id":"second", "content":"42\n"}));
-    assert_eq!(m[5]["role"], "user");
-    assert!(m[5]["content"].as_str().unwrap().starts_with("[turn 1 | context 27 tokens"));
+    assert_eq!(m.as_array().unwrap().len(), 5);
     let summary: Value = serde_json::from_str(&std::fs::read_to_string(format!("{state}/summary.json")).unwrap()).unwrap();
     assert_eq!(summary["input_tokens"], 16);
     assert_eq!(summary["cache_read_input_tokens"], 24);
@@ -275,6 +287,7 @@ fn custom_endpoint_keeps_namespaces_and_does_not_borrow_keys() {
     assert!(headers.starts_with("post /api/v1/chat/completions "));
     assert!(!headers.contains("authorization") && !headers.contains("x-api-key"));
     assert_eq!(body["model"], "vendor/id");
+    assert!(body.get("reasoning_effort").is_none());
     assert!(body.get("max_tokens").is_none());
 }
 
@@ -301,6 +314,7 @@ fn cut_off_calls_never_run() {
     assert_eq!(m[2]["content"], "[cut off]");
     assert!(m[2].get("tool_calls").is_none());
     assert!(m[3]["content"].as_str().unwrap().contains("no tool call was run"));
+    assert!(!m[3]["content"].as_str().unwrap().contains("[turn "));
 }
 
 #[test]
@@ -382,6 +396,90 @@ fn agent(state: &str, addr: &str) -> Command {
 }
 
 #[test]
+fn large_and_repeated_results_remain_available_to_code() {
+    let state = tempdir();
+    let (addr, seen) = serve(vec![
+        tool_use("one", "shared = 'λ' * 600\nprint(shared)"),
+        tool_use("two", "print('before', shared, 'after', sep='\\n')"),
+        tool_use("three", "print('頭'*3000 + 'needle' + '尾'*3000)"),
+        tool_use(
+            "four",
+            r#"
+import json
+history = json.load(open(context_path))
+assert history[4]['content'][0]['content'] == 'before\n' + shared + '\nafter\n'
+print(history[6]['content'][0]['content'][3000:3006])
+json.dump([{'role':'user', 'content':'shortened'}], open(context_path, 'w'))
+print(shared)
+"#,
+        ),
+        final_reply(),
+    ]);
+    let out = agent(&state, &addr).arg("check output").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let req = seen.lock().unwrap();
+    assert!(tool_result_text(&req[1].1).contains(&"λ".repeat(600)));
+    let repeat = tool_result_text(&req[2].1);
+    assert!(repeat.contains("before") && repeat.contains("after") && repeat.contains("repeated") && !repeat.contains('λ'));
+    let large = tool_result_text(&req[3].1);
+    assert!(large.contains('頭') && large.contains('尾') && !large.contains("needle") && large.contains("context_path"));
+    let restored = tool_result_text(&req[4].1);
+    assert!(restored.contains("needle") && restored.contains(&"λ".repeat(600)), "{restored}");
+    let t: Value = serde_json::from_slice(&std::fs::read(format!("{state}/trajectory.json")).unwrap()).unwrap();
+    assert!(t["steps"][4]["observation"]["results"][0]["content"].as_str().unwrap().contains("needle"));
+}
+
+#[test]
+fn long_outputs_keep_file_references_and_errors_bypass_previews() {
+    let state = tempdir();
+    let (addr, seen) = serve(vec![
+        tool_use("huge", "print('a'*26000 + 'middle' + 'b'*26000)"),
+        tool_use("error", "print('x'*3000 + 'diagnostic' + 'y'*3000)\nraise RuntimeError('stop')"),
+        final_reply(),
+    ]);
+    let out = agent(&state, &addr).arg("inspect").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let req = seen.lock().unwrap();
+    let preview = tool_result_text(&req[1].1);
+    assert!(preview.contains("turn1-0.txt") && preview.len() < 4500);
+    assert!(std::fs::read_to_string(format!("{state}/outputs/turn1-0.txt")).unwrap().contains("middle"));
+    let error = tool_result_text(&req[2].1);
+    assert!(error.contains("diagnostic") && error.contains("RuntimeError"));
+}
+
+#[test]
+fn effort_adapts_to_task_size_and_respects_overrides() {
+    let (addr, seen) = serve(vec![final_reply(), final_reply(), final_reply()]);
+    for (size, flag) in [(300, "auto"), (1300, "auto"), (1300, "low")] {
+        let out = agent(&tempdir(), &addr).args(["--effort", flag, &"x".repeat(size)]).output().unwrap();
+        assert!(out.status.success());
+    }
+    let requests = seen.lock().unwrap();
+    for ((_, req), expected) in requests.iter().zip(["medium", "high", "low"]) {
+        assert_eq!(req["output_config"]["effort"], expected);
+    }
+}
+
+#[test]
+fn chat_effort_falls_back_once_for_gateways_rejecting_the_field() {
+    let call = chat(json!({"tool_calls":[{"id":"one","function":{"name":"code","arguments":{"code":"6*7"}}}]}), "tool_calls");
+    let (addr, seen) = serve(vec![json!({"mock_status":400,"error":"unsupported reasoning_effort"}), call, done(), done()]);
+    for flag in ["auto", "high"] {
+        let out = cody(&tempdir())
+            .args(["--base-url", &addr, "--model", "gemini-4-neon", "--effort", flag, "compute"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let req = seen.lock().unwrap();
+    assert_eq!(req[0].1["reasoning_effort"], "low");
+    assert_eq!(req[0].1["messages"], req[1].1["messages"]);
+    assert!(req[1].1.get("reasoning_effort").is_none() && req[2].1.get("reasoning_effort").is_none());
+    assert_eq!(req[2].1["messages"][3]["content"], "42\n");
+    assert_eq!(req[3].1["reasoning_effort"], "high");
+}
+
+#[test]
 #[ignore = "requires Linux Bubblewrap with user namespaces"]
 fn sandbox_isolates_host_and_enforces_readonly() {
     for mode in ["--readonly", "--sandbox"] {
@@ -425,6 +523,10 @@ fn helpers_instructions_and_extensions() {
     let code = r#"
 assert read('input',2,2)=='second\n'
 assert 'input:2:second' in search('second','input')
+with open('many', 'w') as f:
+    f.write('match\n' * 25)
+assert search('match','many').count('match') == 10
+assert search('match','many',limit=25).count('match') == 25
 edit('input','first','fixed')
 try:
     edit('input','stale','wrong')
@@ -453,6 +555,7 @@ fn verification_gets_one_repair_attempt() {
     let out = agent(".cody", &addr).current_dir(&dir).args(["--verify", "test -f fixed", "run"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(tool_result_text(&seen.lock().unwrap()[1].1).contains("Verification failed"));
+    assert_eq!(seen.lock().unwrap()[1].1["output_config"]["effort"], "high");
     let (addr, _) = serve(vec![final_reply(), final_reply()]);
     let out = agent(&tempdir(), &addr).args(["--verify", "exit 7", "run"]).output().unwrap();
     assert_eq!(out.status.code(), Some(4));
@@ -489,6 +592,7 @@ fn budgets_and_denied_calls_stop_side_effects() {
         assert!(!std::path::Path::new(&dir).join("unexpected").exists());
         if args[0] == "--ask" {
             assert!(tool_result_text(&seen.lock().unwrap()[1].1).contains("Permission denied"));
+            assert_eq!(seen.lock().unwrap()[1].1["output_config"]["effort"], "low");
         } else {
             assert_eq!(out.status.code(), Some(3));
             assert_eq!(seen.lock().unwrap().len(), 1);

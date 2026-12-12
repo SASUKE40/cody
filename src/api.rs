@@ -63,6 +63,7 @@ impl Client {
         effort: Option<&str>,
     ) -> Result<Value, String> {
         let model = &self.provider.model;
+        let history = crate::preview::messages(history);
         if self.provider.anthropic() {
             let mut body = json!({
                 "model": model,
@@ -89,8 +90,11 @@ impl Client {
         let mut body = json!({
             "model": model,
             "tools": chat::tools(tools),
-            "messages": chat::messages(system, history),
+            "messages": chat::messages(system, &history),
         });
+        if let Some(level) = effort {
+            body["reasoning_effort"] = json!(level);
+        }
         if let Some(limit) = max_tokens {
             let field = if self.provider.name == "openai" { "max_completion_tokens" } else { "max_tokens" };
             body[field] = json!(limit);
