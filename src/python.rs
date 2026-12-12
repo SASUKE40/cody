@@ -26,53 +26,6 @@ pub struct Outcome {
     pub is_error: bool,
 }
 
-/// Worker activity aggregated over all approved calls in one model turn.
-#[derive(Default)]
-pub struct Computation {
-    generated: u64,
-    executed: u64,
-    generate_secs: f64,
-    execute_secs: f64,
-}
-
-impl Computation {
-    fn add(&mut self, data: &serde_json::Value) {
-        self.generated += data["generated"].as_u64().unwrap_or_default();
-        self.executed += data["executed"].as_u64().unwrap_or_default();
-        self.generate_secs += data["generate_secs"].as_f64().unwrap_or_default();
-        self.execute_secs += data["execute_secs"].as_f64().unwrap_or_default();
-    }
-
-    pub fn report(&self, turn: u64, metrics: &serde_json::Value) -> Option<serde_json::Value> {
-        let stage = match (self.generated, self.executed) {
-            (0, 0) => return None,
-            (_, 0) => "generate",
-            (0, _) => "execute",
-            _ => "mixed",
-        };
-        let cost = metrics["cost_usd"].as_f64().map(|c| format!(" · ${c:.6}")).unwrap_or_default();
-        eprintln!(
-            "[cody] turn {turn} · generated {} in {:.6}s · ran {} in {:.6}s · {} in · {} out{cost}",
-            self.generated,
-            self.generate_secs,
-            self.executed,
-            self.execute_secs,
-            metrics["prompt_tokens"],
-            metrics["completion_tokens"]
-        );
-        // The provider reports usage per turn. Never charge twice for a turn
-        // that both generates and calls a program, or that calls it in a loop.
-        Some(serde_json::json!({
-            "turn":turn, "stage":stage, "generated":self.generated, "executed":self.executed,
-            "generate_secs":self.generate_secs, "execute_secs":self.execute_secs,
-            "input_tokens":metrics["extra"]["input_tokens"], "output_tokens":metrics["completion_tokens"],
-            "cache_read_input_tokens":metrics["cached_tokens"],
-            "cache_creation_input_tokens":metrics["extra"]["cache_creation_input_tokens"],
-            "cost_usd":metrics["cost_usd"],
-        }))
-    }
-}
-
 impl Python {
     pub fn new(execution: Execution, timeout: Duration) -> Self {
         Self { execution, timeout, proc: None }
@@ -136,50 +89,24 @@ impl Python {
         }
     }
 
-    pub fn run(&mut self, code: &str, profile: Option<&mut Computation>) -> Outcome {
+    pub fn run(&mut self, code: &str) -> Outcome {
         if self.proc.is_none() {
             match self.spawn() {
                 Ok(p) => self.proc = Some(p),
                 Err(e) => return Outcome { output: format!("failed to start {}: {e}", self.execution.python), is_error: true },
             }
             if !self.execution.extensions.is_empty() {
-                let init =
-                    self.request(serde_json::json!({"init":self.execution.extensions, "staged":profile.is_some()}), None);
+                let init = self.request(serde_json::json!({"init":self.execution.extensions}));
                 if init.is_error {
                     self.kill();
                     return init;
                 }
             }
         }
-        self.request(serde_json::json!({ "code": code, "staged":profile.is_some() }), profile)
+        self.request(serde_json::json!({ "code": code }))
     }
 
-    // Verification never shares mutable globals, cwd or extensions with model code.
-    pub fn verify(&self, command: &str, fresh_cache: bool) -> Outcome {
-        let mut worker = Python::new(
-            Execution {
-                mode: self.execution.mode,
-                python: self.execution.python.clone(),
-                state: self.execution.state.clone(),
-                extensions: vec![],
-            },
-            self.timeout,
-        );
-        let check = format!("shell({})", serde_json::json!(command));
-        if !fresh_cache {
-            return worker.run(&check, None);
-        }
-        // A same-size edit within one second can leave a timestamp-based
-        // .pyc valid. Give each check its own cache without touching the project.
-        worker.run(
-            &format!(
-                "import os, tempfile\nwith tempfile.TemporaryDirectory() as cache:\n    os.environ.setdefault('PYTHONPYCACHEPREFIX', cache)\n    {check}"
-            ),
-            None,
-        )
-    }
-
-    fn request(&mut self, body: serde_json::Value, profile: Option<&mut Computation>) -> Outcome {
+    fn request(&mut self, body: serde_json::Value) -> Outcome {
         let p = self.proc.as_mut().unwrap();
         let req = body.to_string();
         if writeln!(p.stdin, "{req}").and_then(|_| p.stdin.flush()).is_err() {
@@ -191,17 +118,10 @@ impl Python {
         }
         match p.lines.recv_timeout(self.timeout) {
             Ok(line) => match serde_json::from_str::<serde_json::Value>(&line) {
-                Ok(v) => {
-                    if let Some(profile) = profile
-                        && let Some(data) = v.get("computation")
-                    {
-                        profile.add(data);
-                    }
-                    Outcome {
-                        output: v["output"].as_str().unwrap_or_default().to_string(),
-                        is_error: !v["ok"].as_bool().unwrap_or(false),
-                    }
-                }
+                Ok(v) => Outcome {
+                    output: v["output"].as_str().unwrap_or_default().to_string(),
+                    is_error: !v["ok"].as_bool().unwrap_or(false),
+                },
                 Err(e) => Outcome { output: format!("bad response from Python worker: {e}: {line}"), is_error: true },
             },
             Err(RecvTimeoutError::Timeout) => {

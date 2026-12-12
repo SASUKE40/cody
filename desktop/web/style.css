@@ -118,8 +118,6 @@ details[open] summary::before { transform: rotate(45deg); }
 details pre { max-height: 300px; overflow-y: auto; }
 details .row { justify-content: end; margin-top: 10px; }
 details .output { background: var(--rail); color: var(--ink); }
-.stage-usage { font-size: 13px; font-variant-numeric: tabular-nums; }
-.stage-usage .row { justify-content: space-between; flex-wrap: wrap; row-gap: 4px; color: var(--sub); }
 .status { margin-top: 12px; color: var(--sub); font-size: 13px; }
 #error, .failed { color: var(--warn); }
 #error { margin-bottom: 10px; overflow-wrap: anywhere; max-height: 80px; overflow-y: auto; }
@@ -130,14 +128,7 @@ h2 { font-size: 21px; letter-spacing: -.035em; margin: 0; }
 dialog label { display: block; font-size: 13px; font-weight: 600; margin-block: 17px; }
 dialog input, dialog select { width: 100%; display: block; padding: 9px; margin-top: 5px; border: 1px solid var(--line); background: var(--paper); border-radius: 8px; font-size: 14px; font-weight: 400; }
 dialog .primary { padding-inline: 24px; }
-dialog .option { display: flex; align-items: center; gap: 8px; cursor: pointer; }
-dialog .option input { width: 16px; height: 16px; margin: 0; padding: 0; accent-color: var(--blue); }
 #notice { font-size: 13px; color: var(--sub); }
-@media(max-height:600px) {
-  dialog { padding-block: 16px; }
-  dialog label { margin-block: 9px; }
-  dialog input, dialog select { padding: 7px; }
-}
 @media(max-width:950px) {
   aside { width: 200px; padding: 0 10px; }
   .column { width: 92%; }

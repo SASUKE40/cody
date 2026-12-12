@@ -32,7 +32,7 @@ const BETAS: &[&str] = &["thinking-binding-controls-2026-08-01", "server-side-fa
 pub struct Client {
     agent: Agent,
     pub provider: Provider,
-    pub stream: bool,
+    stream: bool,
     rpc: bool,
     fallbacks: bool,
     betas: String,

@@ -42,13 +42,12 @@ func readSession(root *os.Root, id string) (Session, string, error) {
 		Session
 		Ask      bool
 		Mode     string
-		Verify   *string
 		Messages json.RawMessage
 	}
 	if err = json.NewDecoder(io.LimitReader(f, 32<<20)).Decode(&data); err != nil {
 		return Session{}, "", err
 	}
-	if !data.Ask || data.Mode != "host" || data.Verify != nil || len(data.Messages) == 0 || data.Messages[0] != '[' {
+	if !data.Ask || data.Mode != "host" || len(data.Messages) == 0 || data.Messages[0] != '[' {
 		return Session{}, "", errors.New("Incompatible session")
 	}
 	data.ID = id
