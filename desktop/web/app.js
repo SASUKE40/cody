@@ -6,7 +6,10 @@ const promptBox = $("#prompt");
 const messages = $("#messages");
 const dialog = $("dialog");
 const profiles = new Map();
-let project = {}, sessions = [], providers = [], session = "", busy = false, active = false;
+let project = {}, sessions = [], providers = [], session = "", busy = false, active = false, approving = false;
+let status = null, reply = null;
+// Steering notes the engine has not accepted yet, by request ID.
+const notes = new Map(), answered = new Map();
 let settings = { provider: "", model: "", key: "", baseURL: "", staged: false };
 
 function element(tag, className, text) {
@@ -23,16 +26,36 @@ function report(error) {
 
 window.addEventListener("unhandledrejection", e => report(e.reason));
 
+function stored(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function store(key, value) {
+  try { localStorage.setItem(key, value); } catch {}
+}
+
 function theme(dark) {
   document.documentElement.classList.toggle("dark", dark);
   $("#theme use").setAttribute("href", dark ? "#sun" : "#moon");
   $("#theme").setAttribute("aria-pressed", String(dark));
 }
-theme(matchMedia("(prefers-color-scheme: dark)").matches);
-$("#theme").onclick = () => theme(!document.documentElement.classList.contains("dark"));
+const system = matchMedia("(prefers-color-scheme: dark)");
+theme(stored("theme") ? stored("theme") === "dark" : system.matches);
+system.onchange = () => { if (!stored("theme")) theme(system.matches); };
+$("#theme").onclick = () => {
+  const dark = !document.documentElement.classList.contains("dark");
+  theme(dark);
+  store("theme", dark ? "dark" : "light");
+};
+
+function sidebar(open) {
+  $("aside").hidden = !open;
+  $("#toggle").setAttribute("aria-expanded", String(open));
+}
+sidebar(stored("sidebar") !== "closed");
 $("#toggle").onclick = () => {
-  $("aside").hidden = !$("aside").hidden;
-  $("#toggle").setAttribute("aria-expanded", String(!$("aside").hidden));
+  sidebar($("aside").hidden);
+  store("sidebar", $("aside").hidden ? "closed" : "open");
 };
 
 const names = {
@@ -68,6 +91,7 @@ function fillProvider() {
 function preferences() {
   if (busy || !providers.length) return;
   $("#provider").value = settings.provider;
+  if (!$("#provider").value) $("#provider").value = providers[0].name;
   $("#staged").checked = !!settings.staged;
   fillProvider();
   $("#notice").textContent = active ? "Saving restarts Python." : "Keys stay in memory.";
@@ -146,7 +170,7 @@ async function newChat() {
   if (busy) return;
   await call("Reset");
   clearChat();
-  promptBox.value = "";
+  compose("");
   renderSessions();
   promptBox.focus();
 }
@@ -167,24 +191,85 @@ $("#new").onclick = newChat;
 $("#project").onclick = openProject;
 $("#filter").oninput = renderSessions;
 for (const b of document.querySelectorAll("[data-task]")) {
-  b.onclick = () => { promptBox.value = b.dataset.task; promptBox.focus(); };
+  b.onclick = () => { compose(b.dataset.task); promptBox.focus(); };
 }
 
 function bottom() { $("#scroll").scrollTop = $("#scroll").scrollHeight; }
 
+function grow() {
+  promptBox.style.height = "auto";
+  promptBox.style.height = promptBox.scrollHeight + "px";
+}
+promptBox.oninput = grow;
+
+function compose(text) {
+  promptBox.value = text;
+  grow();
+}
+
 // Never insert model or checkpoint text as HTML in a privileged webview.
+function inline(node, text) {
+  for (const token of text.split(/(\x60[^\n\x60]+\x60|\*\*[^*\n]+\*\*)/g)) {
+    if (token.length > 1 && token.startsWith("\x60") && token.endsWith("\x60")) node.append(element("code", "", token.slice(1,-1)));
+    else if (token.length > 4 && token.startsWith("**") && token.endsWith("**")) node.append(element("strong", "", token.slice(2,-2)));
+    else node.append(token);
+  }
+}
+
+// A small Markdown subset: code fences, headings, lists and paragraphs.
 function answer(node, text) {
+  node.dataset.text = text;
   node.replaceChildren();
-  text.split(/\x60{3}[^\n]*\n|\x60{3}/).forEach((part, i) => {
-    if (i % 2) {
-      node.append(element("pre", "", part.trimEnd()));
-    } else {
-      for (const token of part.split(/(\x60[^\n\x60]+\x60|\*\*[^*\n]+\*\*)/g)) {
-        if (token.startsWith("\x60") && token.endsWith("\x60")) node.append(element("code", "", token.slice(1,-1)));
-        else if (token.startsWith("**") && token.endsWith("**")) node.append(element("strong", "", token.slice(2,-2)));
-        else node.append(token);
-      }
+  const lines = text.split("\n");
+  let list = null, para = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*\x60{3}/.test(line)) {
+      const body = [];
+      while (++i < lines.length && !/^\s*\x60{3}/.test(lines[i])) body.push(lines[i]);
+      node.append(element("pre", "", body.join("\n")));
+      list = para = null;
+      continue;
     }
+    const heading = line.match(/^#{1,6}\s+(.*)/);
+    const item = line.match(/^\s*(?:[-*+]|(\d+)[.)])\s+(.*)/);
+    if (!line.trim()) {
+      list = para = null;
+    } else if (heading) {
+      const h = element("h3");
+      inline(h, heading[1]);
+      node.append(h);
+      list = para = null;
+    } else if (item) {
+      const tag = item[1] ? "OL" : "UL";
+      if (list?.tagName !== tag) {
+        node.append(list = element(tag.toLowerCase()));
+        if (item[1] && item[1] !== "1") list.start = Number(item[1]);
+      }
+      const li = element("li");
+      inline(li, item[2]);
+      list.append(li);
+      para = null;
+    } else if (list && /^\s/.test(line)) {
+      list.lastChild.append("\n");
+      inline(list.lastChild, line.trim());
+    } else {
+      if (para) para.append("\n");
+      else node.append(para = element("p"));
+      inline(para, line);
+      list = null;
+    }
+  }
+}
+
+// Render streamed text at most once per frame.
+function stream(node, text) {
+  node.dataset.text = text;
+  if (node.dataset.queued) return;
+  node.dataset.queued = "1";
+  requestAnimationFrame(() => {
+    delete node.dataset.queued;
+    answer(node, node.dataset.text);
   });
 }
 
@@ -226,7 +311,7 @@ async function openChat(item) {
   const history = JSON.parse(await call("History", item.id));
   await call("Reset");
   clearChat();
-  promptBox.value = "";
+  compose("");
   session = item.id;
   settings = {key:"", baseURL:"", ...profiles.get(item.provider), provider:item.provider, model:item.model};
   modelLabel();
@@ -238,8 +323,9 @@ async function openChat(item) {
     for (const b of blocks) {
       if (!b) continue;
       if (b.type === "text" && typeof b.text === "string") {
-        // The CLI interleaves accounting and restart notes with user messages.
+        // The CLI interleaves accounting, context and restart notes with user messages.
         if (msg.role === "user" && (/^\[turn \d+ \| context [\d,]+ tokens \| tokens so far:/.test(b.text) ||
+            /^\[context (replaced from|file rejected|file unreadable)/.test(b.text) ||
             b.text.startsWith("Session resumed with a fresh Python interpreter. Files persist,") ||
             /^\[Cody\] Begin (implementation|verification)\.$/.test(b.text))) continue;
         if (msg.role === "user") messages.append(element("div", "user", b.text));
@@ -259,23 +345,69 @@ async function openChat(item) {
 
 function running(value) {
   busy = value;
+  approving = false;
   for (const el of document.querySelectorAll("#new,#project,#model,#settings,#history button")) el.disabled = busy;
   $("#send").hidden = busy;
   $("#stopTask").hidden = !busy;
   $("#stopTask").disabled = false;
-  promptBox.readOnly = busy;
-  promptBox.placeholder = busy ? "Working…" : "Ask Cody anything…";
+  promptBox.readOnly = false;
+  promptBox.placeholder = busy ? "Steer Cody…" : "Ask Cody anything…";
+}
+
+// The engine cannot take a note while it waits for an approval.
+function waiting(value) {
+  approving = value;
+  promptBox.readOnly = value || $("#stopTask").disabled;
 }
 
 $("#stopTask").onclick = async () => {
   $("#stopTask").disabled = true;
+  promptBox.readOnly = true;
   promptBox.placeholder = "Stopping after the current action…";
   await call("Cancel");
 };
 
-async function send() {
+// Give a note that the engine did not take back to the composer.
+function restore(note) {
+  note.bubble.remove();
   const text = promptBox.value.trim();
-  if (!text || busy) return;
+  compose(text ? note.text + "\n\n" + text : note.text);
+}
+
+function settle(id, accepted) {
+  const note = notes.get(id);
+  if (!note) return answered.set(id, accepted);
+  notes.delete(id);
+  if (!accepted) return restore(note);
+  // The model starts a new reply after it reads the note.
+  if (reply) answer(reply, reply.dataset.text || "");
+  reply = null;
+}
+
+async function steer() {
+  const text = promptBox.value.trim();
+  if (!text || approving || $("#stopTask").disabled) return;
+  compose("");
+  const bubble = element("div", "user", text);
+  messages.insertBefore(bubble, status);
+  bottom();
+  try {
+    const id = await call("Steer", text);
+    notes.set(id, {text, bubble});
+    if (answered.has(id)) {
+      settle(id, answered.get(id));
+      answered.delete(id);
+    }
+  } catch (err) {
+    restore({text, bubble});
+    report(err);
+  }
+}
+
+async function send() {
+  if (busy) return steer();
+  const text = promptBox.value.trim();
+  if (!text) return;
   if (!project.path) await openProject();
   if (!project.path || busy) return;
   const p = providers.find(x => x.name === settings.provider);
@@ -285,11 +417,15 @@ async function send() {
   running(true);
   report();
   $("main").classList.remove("empty");
-  promptBox.value = "";
-  const status = element("div", "status", "Thinking…");
-  messages.append(element("div", "user", text), status);
+  compose("");
+  notes.clear();
+  answered.clear();
+  status = element("div", "status", "Thinking…");
+  const asked = element("div", "user", text);
+  messages.append(asked, status);
   bottom();
-  let reply, panel, stageCount = 0, progress = "Thinking…";
+  reply = null;
+  let panel, stageCount = 0, progress = "Thinking…";
   const channel = window.mygo.channel(line => {
     const {method,params} = JSON.parse(line);
     const scroll = $("#scroll");
@@ -304,9 +440,9 @@ async function send() {
         messages.insertBefore(reply, status);
       }
       status.textContent = "";
-      reply.append(params.text);
+      stream(reply, (reply.dataset.text || "") + params.text);
     } else if (method === "approval") {
-      if (reply) answer(reply, reply.textContent);
+      if (reply) answer(reply, reply.dataset.text || "");
       reply = null;
       panel = tool(params.code, true);
       const row = element("div", "row");
@@ -314,6 +450,7 @@ async function send() {
         const button = element("button", allow ? "primary" : "", allow ? "Allow once" : "Deny");
         button.onclick = async () => {
           row.remove();
+          waiting(false);
           status.textContent = allow ? "Running Python…" : "Denied";
           await call("Approve", params.token, allow);
         };
@@ -322,10 +459,13 @@ async function send() {
       status.textContent = "Run with your permissions?";
       panel.append(row);
       messages.append(status);
+      waiting(true);
     } else if (method === "tool_result") {
       output(panel, params.output, params.is_error);
       panel = null;
       status.textContent = progress;
+    } else if (method === "steer") {
+      settle(params.id, params.accepted);
     }
     if (nearEnd || method === "approval") bottom();
   });
@@ -346,14 +486,19 @@ async function send() {
       result.exit_reason.replaceAll("_"," "));
   } catch (err) {
     active = false;
-    if (status.previousElementSibling?.matches(".user")) {
-      status.previousElementSibling.remove();
-      promptBox.value = text;
+    if (status.previousElementSibling === asked) {
+      asked.remove();
+      compose(text);
     }
     report(err);
   } finally {
+    // Notes that arrive after the last action never reach the model.
+    for (const note of [...notes.values()].reverse()) restore(note);
+    notes.clear();
+    answered.clear();
     panel?.querySelector(".row")?.remove();
     status.remove();
+    status = reply = null;
     if (!messages.childElementCount) $("main").classList.add("empty");
     running(false);
     bottom();
@@ -367,6 +512,11 @@ promptBox.onkeydown = e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {e.preventDefault(); send();}
 };
 document.onkeydown = e => {
+  if (e.key === "Escape" && busy && !dialog.open) {
+    e.preventDefault();
+    if (!$("#stopTask").disabled) $("#stopTask").click();
+    return;
+  }
   if (dialog.open || !(e.metaKey || e.ctrlKey)) return;
   const key = e.key.toLowerCase();
   if (!["n","o","k",","].includes(key)) return;
