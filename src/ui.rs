@@ -10,6 +10,10 @@ pub struct Ui {
     rpc: bool,
     input: Option<Receiver<String>>,
     active_id: Option<Value>,
+    /// Images of the prompts and notes accepted since the agent last took them.
+    pub images: Vec<Value>,
+    /// False for account clients, which take text only.
+    pub vision: bool,
 }
 
 fn send(value: Value) {
@@ -49,7 +53,7 @@ impl Ui {
             });
             rx
         });
-        Self { interactive, rpc, input, stream, active_id: None }
+        Self { interactive, rpc, input, stream, active_id: None, images: Vec::new(), vision: true }
     }
 
     fn request(line: &str) -> Option<Value> {
@@ -73,7 +77,16 @@ impl Ui {
             "prompt" if busy => Err((-32001, "Busy, use steer")),
             "steer" | "cancel" if !busy => Err((-32001, "No active prompt")),
             "prompt" | "steer" => {
-                if let Some(text) = req["params"]["text"].as_str().filter(|s| !s.trim().is_empty()) {
+                let Ok(images) = crate::image::decode(&req["params"]["images"]) else {
+                    if req.get("id").is_some() {
+                        error(id, -32602, "Expected base64 PNG, JPEG, GIF or WebP images up to 5 MB");
+                    }
+                    return None;
+                };
+                if !self.vision && !images.is_empty() {
+                    Err((-32602, crate::image::ACCOUNT))
+                } else if let Some(text) = req["params"]["text"].as_str().filter(|s| !s.trim().is_empty()) {
+                    self.images.extend(images);
                     if !busy {
                         self.active_id = req.get("id").cloned();
                         return Some(text.into());
@@ -82,8 +95,9 @@ impl Ui {
                         send(json!({"jsonrpc":"2.0","id":id,"result":true}));
                     }
                     return Some(text.into());
+                } else {
+                    Err((-32602, "Expected params.text"))
                 }
-                Err((-32602, "Expected params.text"))
             }
             _ => Err((-32601, "Method not found")),
         };

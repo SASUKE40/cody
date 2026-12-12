@@ -7,6 +7,8 @@ mod chat;
 mod cli;
 mod context;
 mod execution;
+mod image;
+mod models;
 mod preview;
 mod provider;
 mod python;
@@ -15,6 +17,7 @@ mod session;
 mod stream;
 mod tui;
 mod ui;
+mod update;
 
 use cli::{Args, USAGE, parse_args};
 use serde_json::{Value, json};
@@ -243,6 +246,10 @@ fn main() {
 }
 
 fn run(args: Args) -> Result<i32, String> {
+    if args.models {
+        println!("{}", models::list(args.provider, args.base_url)?);
+        return Ok(0);
+    }
     if args.tui {
         return tui::run(args).map_err(|e| e.to_string());
     }
@@ -277,6 +284,13 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         .map(|p| std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}")))
         .collect::<Result<Vec<_>, _>>()?;
     let (mut session, provider) = session::Session::open(&mut args)?;
+    let mut images = std::mem::take(&mut args.images);
+    images.append(&mut ui.images);
+    ui.vision = account::find(provider.name).is_none();
+    if !ui.vision && !images.is_empty() {
+        return Err(image::ACCOUNT.into());
+    }
+    context::attach(&mut session.history, images);
     let client = api::Client::new(provider, args.fallbacks, args.stream, args.rpc);
     let model = &client.provider.model;
     let anthropic = client.provider.anthropic();
@@ -311,7 +325,9 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
     atif.push("user", json!({"message": args.task}));
     atif.save();
 
-    let finish = |ui: &mut ui::Ui, atif: &mut atif::Trajectory, reason: &str, turn: u64, totals: &Totals, final_text: &str| {
+    // `text` is the final message, or what went wrong with the provider.
+    let finish = |ui: &mut ui::Ui, atif: &mut atif::Trajectory, reason: &str, turn: u64, totals: &Totals, text: &str| {
+        let (final_text, error) = if reason == "api_error" { ("", Some(text)) } else { (text, None) };
         let elapsed_secs = start.elapsed().as_secs_f64();
         atif.set_totals(&totals.atif(priced), json!({"turns": turn, "exit_reason": reason, "elapsed_secs": elapsed_secs}));
         atif.save();
@@ -326,6 +342,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             "cost_usd": if price.is_some() { json!(totals.cost) } else { Value::Null },
             "elapsed_secs": elapsed_secs,
             "final_message": final_text,
+            "error": error,
         });
         let _ = std::fs::write(state_dir.join("summary.json"), serde_json::to_string_pretty(&summary).unwrap());
         ui.finish(reason, final_text, &summary);
@@ -400,10 +417,10 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
                     eprintln!("[cody] retrying after {}", if overflow { "context reduction" } else { "invalid response" });
                     continue;
                 }
-                eprintln!("cody: API error: {e}");
+                eprintln!("cody: API error: {}", api::plain(&e));
                 append_jsonl(&trajectory, &json!({"type": "error", "turn": turn, "error": e}));
                 atif.push("system", json!({"message": format!("API error: {e}")}));
-                finish(ui, &mut atif, "api_error", turn, &totals, "");
+                finish(ui, &mut atif, "api_error", turn, &totals, &api::plain(&e));
                 return Ok(1);
             }
         };
@@ -495,6 +512,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
                 context::note(&mut session.history, &note);
                 atif.push("user", json!({"message":note}));
             }
+            context::attach(&mut session.history, std::mem::take(&mut ui.images));
             continue;
         }
         if calls.is_empty() {
@@ -514,6 +532,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             };
             context::note(&mut session.history, &next);
             atif.push("user", json!({"message":next}));
+            context::attach(&mut session.history, std::mem::take(&mut ui.images));
             workload = Workload::new(&next);
             continue;
         }
@@ -615,6 +634,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             user_content.push(json!({"type": "text", "text": n}));
         }
         session.history.push(json!({"role": "user", "content": user_content}));
+        context::attach(&mut session.history, std::mem::take(&mut ui.images));
         if cancelled {
             session.save().map_err(|e| e.to_string())?;
             finish(ui, &mut atif, "cancelled", turn, &totals, "");

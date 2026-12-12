@@ -28,6 +28,8 @@ type Summary struct {
 	Session string `json:"session_id"`
 	Reason  string `json:"exit_reason"`
 	Message string `json:"final_message"`
+	// Error is what the provider said when the reason is api_error.
+	Error string `json:"error"`
 	Input   int64  `json:"input_tokens"`
 	Output  int64  `json:"output_tokens"`
 	Read    int64  `json:"cache_read_input_tokens"`
@@ -45,10 +47,10 @@ type worker struct {
 
 // Never take executable names, additional flags, or environment variable names
 // from the page. Credentials only enter the agent's environment.
-func (d *Desktop) start(s Settings) (*worker, error) {
+func (d *Desktop) engine(s Settings, args ...string) (*exec.Cmd, provider, error) {
 	list, err := d.Providers()
 	if err != nil {
-		return nil, err
+		return nil, provider{}, err
 	}
 	var p provider
 	for _, entry := range list {
@@ -58,13 +60,88 @@ func (d *Desktop) start(s Settings) (*worker, error) {
 		}
 	}
 	if p.Name == "" {
-		return nil, errors.New("Choose a provider")
+		return nil, p, errors.New("Choose a provider")
 	}
 	if p.Login != "" && (s.Key != "" || s.BaseURL != "") {
-		return nil, errors.New("Account providers use their own sign-in")
+		return nil, p, errors.New("Account providers use their own sign-in")
 	}
 	if s.Key == "" && !p.Optional && !p.Configured {
-		return nil, fmt.Errorf("Set %s or enter an API key", p.Key)
+		return nil, p, fmt.Errorf("Set %s or enter an API key", p.Key)
+	}
+	args = append(args, "--provider", p.Name)
+	if p.Name == "custom" {
+		if s.BaseURL == "" {
+			return nil, p, errors.New("Enter a custom API base URL")
+		}
+		args = append(args, "--base-url", s.BaseURL)
+	}
+	cmd := command(d.binary, args...)
+	cmd.Env = os.Environ()
+	if s.Key != "" || p.Name == "custom" {
+		// Never send an inherited key to a URL supplied by the page.
+		cmd.Env = append(cmd.Env, p.Key+"="+s.Key)
+	}
+	return cmd, p, nil
+}
+
+// Accounts names the account providers whose official client is installed
+// and signed in, so they work without a visit to the settings.
+func (d *Desktop) Accounts() []string {
+	names := []string{}
+	if _, err := d.Providers(); err != nil {
+		return names
+	}
+	cmd := command(d.binary, "--accounts-json")
+	stop := time.AfterFunc(20*time.Second, func() {
+		if cmd.Process != nil {
+			cmd.Process.Kill()
+		}
+	})
+	defer stop.Stop()
+	if data, err := cmd.Output(); err == nil {
+		json.Unmarshal(data, &names)
+	}
+	return names
+}
+
+type Model struct {
+	ID      string `json:"id"`
+	Created *int64 `json:"created"`
+}
+
+// Models lists a provider's chat models, newest first. Accounts list none.
+func (d *Desktop) Models(s Settings) ([]Model, error) {
+	cmd, p, err := d.engine(s, "--models-json")
+	list := []Model{}
+	if err == nil {
+		var data []byte
+		if data, err = cmd.Output(); err == nil {
+			err = json.Unmarshal(data, &list)
+		}
+	}
+	if err == nil && (len(list) > 0 || p.Login != "") {
+		return list, nil
+	}
+	// Without a working key, a public catalogue still names the provider's models.
+	if p.Name != "" && p.Login == "" {
+		if list = d.catalog.list(p.Name); len(list) > 0 {
+			return list, nil
+		}
+	}
+	return nil, errors.New("Could not list models. Enter a model ID.")
+}
+
+func (d *Desktop) start(s Settings) (*worker, error) {
+	args := []string{"--rpc", "--stream", "--ask"}
+	if s.Session != "" {
+		if !validID(s.Session) {
+			return nil, errors.New("Invalid session ID")
+		}
+		args = append(args, "--session", s.Session)
+	}
+	cmd, p, err := d.engine(s, args...)
+	if err != nil {
+		return nil, err
 	}
 	if s.Model == "" {
 		s.Model = p.Model
@@ -72,26 +149,8 @@ func (d *Desktop) start(s Settings) (*worker, error) {
 	if strings.TrimSpace(s.Model) == "" {
 		return nil, errors.New("Enter a model ID")
 	}
-	args := []string{"--rpc", "--stream", "--ask", "--provider", p.Name, "--model", s.Model}
-	if p.Name == "custom" {
-		if s.BaseURL == "" {
-			return nil, errors.New("Enter a custom API base URL")
-		}
-		args = append(args, "--base-url", s.BaseURL)
-	}
-	if s.Session != "" {
-		if !validID(s.Session) {
-			return nil, errors.New("Invalid session ID")
-		}
-		args = append(args, "--session", s.Session)
-	}
-	cmd := command(d.binary, args...)
+	cmd.Args = append(cmd.Args, "--model", s.Model)
 	cmd.Dir = d.folder
-	cmd.Env = os.Environ()
-	if s.Key != "" || p.Name == "custom" {
-		// Never send an inherited key to a URL supplied by the page.
-		cmd.Env = append(cmd.Env, p.Key+"="+s.Key)
-	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -169,7 +228,7 @@ func (w *worker) read(events func(string) error) (Summary, error) {
 
 // One reader owns stdout for the whole prompt. Keep the lock free so approvals
 // and cancellation can reach the agent while a model or Python call is pending.
-func (d *Desktop) prompt(ctx context.Context, s Settings, text string, events func(string) error) (Summary, error) {
+func (d *Desktop) prompt(ctx context.Context, s Settings, text string, images []string, events func(string) error) (Summary, error) {
 	if strings.TrimSpace(text) == "" {
 		return Summary{}, errors.New("Enter a task")
 	}
@@ -192,7 +251,7 @@ func (d *Desktop) prompt(ctx context.Context, s Settings, text string, events fu
 	}
 	w := d.agent
 	d.busy = true
-	err := w.send("prompt", map[string]string{"text": text})
+	err := w.send("prompt", map[string]any{"text": text, "images": images})
 	d.mu.Unlock()
 	closed := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
@@ -232,7 +291,8 @@ func (d *Desktop) Approve(token string, allow bool) error {
 
 // Steer adds a note to the active task. The engine reads it at the next action
 // boundary. The result is the note's ID, which a later "steer" event confirms.
-func (d *Desktop) Steer(text string) (int, error) {
+// Images are base64. The engine checks that each is a real image.
+func (d *Desktop) Steer(text string, images []string) (int, error) {
 	if strings.TrimSpace(text) == "" {
 		return 0, errors.New("Enter a note")
 	}
@@ -244,7 +304,7 @@ func (d *Desktop) Steer(text string) (int, error) {
 	if d.agent.approving.Load() {
 		return 0, errors.New("Allow or deny the Python call first")
 	}
-	if err := d.agent.send("steer", map[string]string{"text": text}); err != nil {
+	if err := d.agent.send("steer", map[string]any{"text": text, "images": images}); err != nil {
 		return 0, err
 	}
 	return d.agent.notes + 1, nil

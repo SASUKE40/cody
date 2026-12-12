@@ -72,15 +72,74 @@ function label(name) {
   return names[name] || name.charAt(0).toUpperCase() + name.slice(1);
 }
 
+// Providers that share a mark. One without a mark shows its initial.
+const marks = { chatgpt: "openai", "gemini-cli": "gemini" };
+
+function mark(name) {
+  const id = "logo-" + (marks[name] || name);
+  return document.getElementById(id) ? icon(id, "logo") : element("b", "", label(name).charAt(0).toUpperCase());
+}
+
+// A symbol of the page's sprite.
+function icon(id, className = "small") {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", className);
+  svg.append(document.createElementNS(svg.namespaceURI, "use"));
+  svg.firstChild.setAttribute("href", "#" + id);
+  return svg;
+}
+
+// Words of a model ID that are not written as plain capitalized words.
+const spelled = { gpt: "GPT", glm: "GLM", oss: "OSS", mai: "MAI", ai: "AI", deepseek: "DeepSeek" };
+
+// A model ID as a name: gpt-6.3-astra reads GPT 6.3 Astra. The folder of an ID
+// such as openai/gpt-oss-120b is left out, and a :variant goes in brackets.
+function pretty(id) {
+  const [name, variant] = id.slice(id.lastIndexOf("/") + 1).split(":");
+  const words = [];
+  for (const part of name.split(/[-_]/).filter(Boolean)) {
+    const last = words.at(-1);
+    // claude-opus-5-5 is version 5.5.
+    if (/^\d{1,2}$/.test(part) && /^\d{1,2}$/.test(last)) words[words.length - 1] = last + "." + part;
+    else if (spelled[part.toLowerCase()]) words.push(spelled[part.toLowerCase()]);
+    // Sizes and short version tags: 120b, v4, k3.1, a3b.
+    else if (/^\d/.test(part) || (part.length <= 4 && /\d/.test(part))) words.push(part.toUpperCase());
+    else words.push(part.charAt(0).toUpperCase() + part.slice(1));
+  }
+  return words.join(" ") + (variant ? " (" + variant + ")" : "") || id;
+}
+
+// What the provider said, under its name. An account's client names itself.
+function failure(error) {
+  if (!error) return "Provider request failed. Check the model, key and connection.";
+  const p = providers.find(p => p.name === settings.provider);
+  return (p?.login ? "" : label(settings.provider) + ": ") + error.slice(0, 300);
+}
+
 function modelLabel() {
-  $("#model span").textContent = label(settings.provider) + (settings.model ? "  ·  " + settings.model : "");
-  $("#model").title = $("#model span").textContent;
+  $("#model i").replaceChildren(mark(settings.provider));
+  $("#model span").textContent = label(settings.provider) + (settings.model ? "  ·  " + pretty(settings.model) : "");
+  $("#model").title = label(settings.provider) + (settings.model ? "  ·  " + settings.model : "");
+}
+
+// The provider and model shown in the settings dialog.
+let chosen = "", model = "";
+// An untouched default follows the newest model once the list arrives.
+let auto = false;
+
+function setModel(id) {
+  model = id;
+  $("#modelPick span").textContent = id ? pretty(id) : "Choose a model";
+  $("#modelPick").title = id;
 }
 
 function fillProvider() {
-  const p = providers.find(p => p.name === $("#provider").value);
+  const p = providers.find(p => p.name === chosen);
   const profile = p.name === settings.provider ? settings : profiles.get(p.name);
-  $("#modelID").value = profile?.model || p.model;
+  $("#pick i").replaceChildren(mark(p.name));
+  $("#pick span").textContent = label(p.name);
+  setModel(profile?.model || newest(p));
+  auto = !profile?.model;
   $("#endpoint").hidden = p.name !== "custom";
   $("#baseURL").disabled = $("#endpoint").hidden;
   $("#baseURL").required = !$("#endpoint").hidden;
@@ -89,7 +148,8 @@ function fillProvider() {
   $("#key").closest("label").hidden = !!p.login;
   $("#key").disabled = !!p.login;
   $("#login").hidden = !p.login;
-  $("#notice").textContent = p.login ? "" : active ? "Saving restarts Python." : "Keys stay in memory.";
+  $("#status").textContent = signedIn(p);
+  $("#notice").textContent = "";
   $("#keyLabel").textContent = p.key;
   $("#key").value = profile?.key || "";
   $("#key").required = !p.optional && !p.configured;
@@ -97,24 +157,201 @@ function fillProvider() {
     p.optional ? "Optional" : "API key";
 }
 
+// What an account's official client reports. Copilot keeps its sign-in to itself.
+const signedIn = p => !p.signedIn ? "" : p.name === "copilot" ? "Installed" : "Signed in";
+
+// A provider that works as it is: a key in the environment or typed here, a
+// signed-in account, or a local server that answered.
+const usable = p => p.configured || p.signedIn || !!(profiles.get(p.name)?.key || profiles.get(p.name)?.baseURL) ||
+  !!(p.optional && !p.login && listed(p)?.length);
+
+// Accounts signed in through their official client work without a key.
+async function accounts() {
+  const names = await call("Accounts").catch(() => []);
+  for (const p of providers) if (p.login) p.signedIn = names.includes(p.name);
+  const p = providers.find(p => p.name === chosen);
+  if (dialog.open && p) $("#status").textContent = signedIn(p);
+}
+// Signing in happens in a terminal. Look again when the window is back in front.
+addEventListener("focus", () => { if (dialog.open && providers.find(p => p.name === chosen)?.login) accounts(); });
+
+// Models each provider lists, newest first, by provider and credentials.
+const catalog = new Map();
+let models = [];
+
+// The newest listed model. Undated lists only fill in for a missing preset.
+const listed = p => catalog.get(JSON.stringify({provider: p.name, key: "", baseURL: ""}));
+function newest(p) {
+  const first = !p.login && listed(p)?.[0];
+  return first && (first.created || !p.model) ? first.id : p.model;
+}
+
+async function loadModels() {
+  const p = providers.find(p => p.name === chosen);
+  const request = { provider: p.name, key: $("#key").disabled ? "" : $("#key").value.trim(),
+    baseURL: $("#endpoint").hidden ? "" : $("#baseURL").value.trim() };
+  const id = JSON.stringify(request);
+  models = [];
+  if (!catalog.has(id)) {
+    if (p.name === "custom" && !request.baseURL) return;
+    try {
+      catalog.set(id, await call("Models", request));
+    } catch (e) {
+      if (chosen === p.name && !$("#notice").textContent) $("#notice").textContent = e.message || String(e);
+      return;
+    }
+    if (chosen !== p.name || !dialog.open) return;
+  }
+  models = catalog.get(id);
+  // An account starts on its own default: its plan may not include the newest model.
+  if (auto && !p.login && models[0] && (models[0].created || !model)) setModel(models[0].id);
+  if (!$("#modelMenu").hidden) modelList.fill();
+}
+$("#key").onchange = loadModels;
+
+// Arrow keys move through a list. Enter takes the highlighted option.
+function choose(e, box) {
+  const list = [...box.querySelectorAll("button")];
+  const at = list.findIndex(o => o.getAttribute("aria-selected") === "true");
+  if (e.key === "Enter") {
+    e.preventDefault();
+    list[at]?.click();
+  } else if (list.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+    e.preventDefault();
+    const next = list[e.key === "ArrowDown" ? (at + 1) % list.length : (at <= 0 ? list.length : at) - 1];
+    list[at]?.setAttribute("aria-selected", "false");
+    next.setAttribute("aria-selected", "true");
+    next.scrollIntoView({block: "nearest"});
+  }
+}
+
+function closeMenus(except) {
+  for (const combo of dialog.querySelectorAll(".combo")) {
+    if (combo === except) continue;
+    combo.querySelector(".menu").hidden = true;
+    combo.querySelector("button").setAttribute("aria-expanded", "false");
+  }
+}
+
+// A button that opens a searchable list. `rows` gives the options for a
+// query as {nodes, current, pick}. `hint` explains a short list.
+function picker(combo, rows, hint) {
+  const [button, menu, find, box] = ["button", ".menu", "input", ".list"].map(q => combo.querySelector(q));
+  const fill = () => {
+    box.replaceChildren();
+    for (const row of rows(find.value.trim())) {
+      const option = element("button");
+      option.type = "button";
+      option.setAttribute("role", "option");
+      option.className = row.className || "";
+      option.title = row.title || "";
+      option.setAttribute("aria-selected", String(!!row.current));
+      option.append(...row.nodes);
+      option.onclick = () => {
+        row.pick();
+        closeMenus();
+        button.focus();
+      };
+      box.append(option);
+    }
+    if (box.firstChild) (box.querySelector("[aria-selected=true]") || box.firstChild).setAttribute("aria-selected", "true");
+    const note = hint?.() || (box.firstChild ? "" : "No matches");
+    if (note) box.append(element("p", "", note));
+  };
+  button.onclick = () => {
+    const open = menu.hidden;
+    closeMenus();
+    if (!open) return;
+    menu.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    find.value = "";
+    fill();
+    find.focus();
+    box.querySelector("[aria-selected=true]")?.scrollIntoView({block: "nearest"});
+  };
+  find.oninput = fill;
+  find.onkeydown = e => choose(e, box);
+  return {fill};
+}
+
+// Search providers by name or model. Those that work as they are come first.
+picker($("#picker"), query => providers
+  .filter(p => [p.name, label(p.name), newest(p), pretty(newest(p))].some(s => s.toLowerCase().includes(query.toLowerCase())))
+  .sort((a, b) => usable(b) - usable(a))
+  .map(p => {
+    const logo = element("i");
+    logo.append(mark(p.name));
+    const note = p.login ? signedIn(p) || "Sign in" : pretty(newest(p));
+    return { nodes: [logo, element("span", "", label(p.name)), element("small", "", note)], current: p.name === chosen,
+      className: usable(p) ? "" : "off",
+      pick() {
+        chosen = p.name;
+        fillProvider();
+        loadModels();
+      } };
+  }));
+
+// The provider's models, then the chosen one and the preset. An account's
+// default leads its list. Any other ID can be typed.
+const modelList = picker($("#modelPicker"), query => {
+  const p = providers.find(p => p.name === chosen);
+  const known = [...models];
+  for (const id of [p.model, model]) if (id && !known.some(m => m.id === id)) p.login ? known.unshift({id}) : known.push({id});
+  const use = id => () => {
+    setModel(id);
+    auto = false;
+  };
+  const rows = known.filter(m => [m.id, pretty(m.id)].some(s => s.toLowerCase().includes(query.toLowerCase()))).map(m => {
+    const date = m.created ? new Date(m.created * 1000).toLocaleDateString(undefined, {year: "numeric", month: "short"}) : "";
+    return { nodes: [element("span", "", pretty(m.id)), element("small", "", date)], title: m.id, current: m.id === model, pick: use(m.id) };
+  });
+  if (query && !known.some(m => m.id === query)) rows.push({ nodes: [element("span", "", "Use “" + query + "”")], pick: use(query) });
+  return rows;
+}, () => {
+  const p = providers.find(p => p.name === chosen);
+  return models.length ? "" : p.login ? "Type a model your plan includes, or keep the default." : p.optional || p.configured || $("#key").value.trim() ? "Type a model ID to use it." :
+    "Enter a key to list this provider’s models, or type a model ID.";
+});
+
+// Escape and a click elsewhere close a list before the dialog.
+dialog.oncancel = e => {
+  const open = dialog.querySelector(".menu:not([hidden])");
+  if (!open) return;
+  e.preventDefault();
+  open.closest(".combo").querySelector("button").focus();
+  closeMenus();
+};
+// A press on the backdrop lands on the dialog itself, outside its box.
+const outside = e => {
+  const box = dialog.getBoundingClientRect();
+  return e.target === dialog && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
+};
+// A drag that starts in a field and ends outside is not a click on the backdrop.
+let pressed = false;
+dialog.onmousedown = e => { pressed = outside(e); };
+dialog.onclick = e => {
+  const open = dialog.querySelector(".menu:not([hidden])");
+  closeMenus(e.target.closest(".combo"));
+  if (!open && pressed && outside(e)) dialog.close();
+};
+
 function preferences() {
   if (busy || !providers.length) return;
-  $("#provider").value = settings.provider;
-  if (!$("#provider").value) $("#provider").value = providers[0].name;
+  chosen = providers.some(p => p.name === settings.provider) ? settings.provider : providers[0].name;
   fillProvider();
-
+  loadModels();
+  closeMenus();
   dialog.showModal();
 }
 $("#settings").onclick = $("#model").onclick = preferences;
-$("#provider").onchange = fillProvider;
 $("#login").onclick = async () => {
-  const name = $("#provider").value;
+  const name = chosen;
   $("#login").disabled = true;
   try {
     await call("Login", name);
-    if ($("#provider").value === name) $("#notice").textContent = "Finish in the terminal.";
+    if (chosen === name) $("#notice").textContent = "Finish in the terminal.";
   } catch (e) {
-    if ($("#provider").value === name) $("#notice").textContent = e.message || String(e);
+    if (chosen === name) $("#notice").textContent = e.message || String(e);
   } finally {
     $("#login").disabled = false;
   }
@@ -124,29 +361,48 @@ $("#baseURL").oninput = () => {
   $("#key").value = "";
   $("#baseURL").setCustomValidity("");
 };
+$("#baseURL").onchange = loadModels;
 $("#close").onclick = () => dialog.close();
-dialog.onclose = () => { $("#key").value = ""; };
-$("#preferences").onsubmit = async e => {
-  e.preventDefault();
-  const next = { provider: $("#provider").value, model: $("#modelID").value.trim(),
+// Closing the dialog saves it. A choice that cannot work yet, such as one
+// without a model or with a bad base URL, leaves the settings as they were.
+dialog.onclose = async () => {
+  const next = { provider: chosen, model,
     key: $("#key").disabled ? "" : $("#key").value.trim(), baseURL: $("#endpoint").hidden ? "" : $("#baseURL").value.trim() };
-  if (!next.model) return $("#modelID").focus();
+  $("#key").value = "";
+  closeMenus();
+  if (!next.model || Object.keys(next).every(k => next[k] === settings[k])) return;
   if (next.provider === "custom") {
-    const url = new URL(next.baseURL);
-    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-      $("#baseURL").setCustomValidity("Use an HTTP(S) base URL without credentials, query or fragment.");
-      return $("#baseURL").reportValidity();
+    try {
+      const url = new URL(next.baseURL);
+      if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) return;
+    } catch {
+      return;
     }
   }
-  if (Object.keys(next).every(k => next[k] === settings[k])) return dialog.close();
-  await call("Reset");
+  try {
+    await call("Reset");
+  } catch (e) {
+    return report(e);
+  }
   active = false;
   settings = next;
   profiles.set(next.provider, next);
   modelLabel();
-  dialog.close();
   report();
   promptBox.focus();
+};
+// Enter in a field finishes the dialog.
+$("#preferences").onsubmit = e => e.preventDefault();
+
+// The web view's own menu offers Reload. It stays where text can be copied or edited.
+document.addEventListener("contextmenu", e => {
+  if (!e.target.closest("input, textarea, #messages, #error")) e.preventDefault();
+});
+$("#key").onkeydown = $("#baseURL").onkeydown = e => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    dialog.close();
+  }
 };
 
 function renderSessions() {
@@ -182,6 +438,8 @@ function clearChat() {
   $("main").classList.add("empty");
   $("#usage").textContent = "";
   $("#filter").value = "";
+  attached = [];
+  showAttached();
   report();
 }
 
@@ -200,14 +458,11 @@ async function openProject() {
   if (!selected.path) return;
   clearChat();
   project = selected;
-  $("#project span").textContent = project.name;
-  $("#project").title = project.path;
   await refresh();
   promptBox.focus();
 }
 
 $("#new").onclick = newChat;
-$("#project").onclick = openProject;
 $("#filter").oninput = renderSessions;
 for (const b of document.querySelectorAll("[data-task]")) {
   b.onclick = () => { compose(b.dataset.task); promptBox.focus(); };
@@ -220,6 +475,116 @@ function grow() {
   promptBox.style.height = promptBox.scrollHeight + "px";
 }
 promptBox.oninput = grow;
+
+// What goes with the next message: images as {blob, data} with base64 data,
+// other files as {path, name} for Cody to read.
+let attached = [];
+const kinds = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+// Draw on a canvas: the content policy limits <img> to bundled files.
+function picture(blob) {
+  const canvas = element("canvas");
+  canvas.width = canvas.height = 0;
+  createImageBitmap(blob).then(bitmap => {
+    const scale = Math.min(1, 480 / Math.max(bitmap.width, bitmap.height));
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  }).catch(() => {});
+  return canvas;
+}
+
+// Providers reject large images. Shrink to 1568px and re-encode when needed.
+async function shrink(file) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1568 / Math.max(bitmap.width, bitmap.height));
+  if (scale === 1 && file.size <= 3 << 20) return file;
+  const canvas = element("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const draw = type => {
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#fff";
+    // JPEG has no transparency.
+    if (type === "image/jpeg") context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return new Promise(done => canvas.toBlob(done, type, 0.9));
+  };
+  const blob = await draw(file.type === "image/jpeg" ? "image/jpeg" : "image/png");
+  return blob.size <= 3 << 20 ? blob : draw("image/jpeg");
+}
+
+const base64 = blob => new Promise((done, fail) => {
+  const reader = new FileReader();
+  reader.onload = () => done(reader.result.slice(reader.result.indexOf(",") + 1));
+  reader.onerror = () => fail(reader.error);
+  reader.readAsDataURL(blob);
+});
+
+function showAttached() {
+  const box = $("#attachments");
+  box.replaceChildren();
+  for (const item of attached) {
+    const remove = element("button", item.path ? "file" : "");
+    remove.type = "button";
+    remove.title = "Remove " + (item.path || "image");
+    remove.setAttribute("aria-label", "Remove " + (item.name || "image"));
+    if (item.path) remove.append(icon("file"), element("span", "", item.name));
+    else remove.append(picture(item.blob));
+    remove.onclick = () => {
+      attached = attached.filter(other => other !== item);
+      showAttached();
+    };
+    box.append(remove);
+  }
+  box.hidden = !attached.length;
+}
+
+async function attach(files) {
+  report();
+  for (const file of files) {
+    try {
+      if (!kinds.includes(file.type)) throw 0;
+      const blob = await shrink(file);
+      attached.push({blob, data: await base64(blob)});
+    } catch {
+      report("Attach PNG, JPEG, GIF or WebP images.");
+    }
+  }
+  showAttached();
+}
+
+// Picked and dropped files come from Go with their paths. Images carry bytes.
+async function take(files) {
+  const images = [];
+  for (const file of files) {
+    if (!file.data) attached.push({path: file.path, name: file.name});
+    else images.push(new File([Uint8Array.from(atob(file.data), c => c.charCodeAt(0))], file.name, {type: file.type}));
+  }
+  await attach(images);
+  promptBox.focus();
+}
+$("#attach").onclick = () => call("PickFiles").then(take, report);
+window.mygo.on("mygo:file-drop", ({paths}) => call("Files", paths).then(take, report));
+promptBox.onpaste = e => {
+  const files = [...e.clipboardData.files];
+  if (!files.length) return;
+  e.preventDefault();
+  attach(files);
+};
+
+// The message as Cody reads it: attached files are named by path.
+function withFiles(text, items) {
+  const paths = items.filter(item => item.path).map(item => item.path);
+  return paths.length ? text + "\n\nAttached files:\n" + paths.join("\n") : text;
+}
+const datas = items => items.filter(item => item.data).map(item => item.data);
+
+function bubble(text, items) {
+  const node = element("div", "user", withFiles(text, items));
+  for (const item of items) if (item.blob) node.append(picture(item.blob));
+  return node;
+}
 
 function compose(text) {
   promptBox.value = text;
@@ -325,6 +690,7 @@ async function openChat(item) {
   for (const msg of history) {
     if (!msg || !["user","assistant"].includes(msg.role)) continue;
     const blocks = Array.isArray(msg.content) ? msg.content : [{type:"text", text:msg.content}];
+    let said = null;
     for (const b of blocks) {
       if (!b) continue;
       if (b.type === "text" && typeof b.text === "string") {
@@ -332,12 +698,19 @@ async function openChat(item) {
         if (msg.role === "user" && (/^\[turn \d+ \| context [\d,]+ tokens \| tokens so far:/.test(b.text) ||
             /^\[context (replaced from|file rejected|file unreadable)/.test(b.text) ||
             b.text.startsWith("Session resumed with a fresh Python interpreter. Files persist,"))) continue;
-        if (msg.role === "user") messages.append(element("div", "user", b.text));
+        if (msg.role === "user") messages.append(said = element("div", "user", b.text));
         else {
           const node = element("div", "answer");
           answer(node, b.text);
           messages.append(node);
         }
+      } else if (b.type === "image" && msg.role === "user" && kinds.includes(b.source?.media_type)) {
+        // A checkpoint is untrusted: only decode it as one of the image types.
+        try {
+          const bytes = Uint8Array.from(atob(b.source.data), c => c.charCodeAt(0));
+          if (!said) messages.append(said = element("div", "user"));
+          said.append(picture(new Blob([bytes], {type: b.source.media_type})));
+        } catch {}
       } else if (b.type === "tool_use") tools.set(b.id, tool(b.input?.code || "", false));
       else if (b.type === "tool_result") output(tools.get(b.tool_use_id), b.content, b.is_error);
     }
@@ -350,7 +723,7 @@ async function openChat(item) {
 function running(value) {
   busy = value;
   approving = false;
-  for (const el of document.querySelectorAll("#new,#project,#model,#settings,#history button")) el.disabled = busy;
+  for (const el of document.querySelectorAll("#new,#model,#settings,#history button")) el.disabled = busy;
   $("#send").hidden = busy;
   $("#stopTask").hidden = !busy;
   $("#stopTask").disabled = false;
@@ -376,6 +749,8 @@ function restore(note) {
   note.bubble.remove();
   const text = promptBox.value.trim();
   compose(text ? note.text + "\n\n" + text : note.text);
+  attached = [...note.images, ...attached];
+  showAttached();
 }
 
 function settle(id, accepted) {
@@ -392,18 +767,21 @@ async function steer() {
   const text = promptBox.value.trim();
   if (!text || approving || $("#stopTask").disabled) return;
   compose("");
-  const bubble = element("div", "user", text);
-  messages.insertBefore(bubble, status);
+  const images = attached;
+  attached = [];
+  showAttached();
+  const said = bubble(text, images);
+  messages.insertBefore(said, status);
   bottom();
   try {
-    const id = await call("Steer", text);
-    notes.set(id, {text, bubble});
+    const id = await call("Steer", withFiles(text, images), datas(images));
+    notes.set(id, {text, bubble: said, images});
     if (answered.has(id)) {
       settle(id, answered.get(id));
       answered.delete(id);
     }
   } catch (err) {
-    restore({text, bubble});
+    restore({text, bubble: said, images});
     report(err);
   }
 }
@@ -417,15 +795,19 @@ async function send() {
   const p = providers.find(x => x.name === settings.provider);
   if (!p || !settings.model || (!p.optional && !settings.key && !p.configured) ||
       (p.name === "custom" && !settings.baseURL)) return preferences();
+  const images = attached;
+  if (p.login && datas(images).length) return report("Images need a provider with an API key.");
 
   running(true);
   report();
   $("main").classList.remove("empty");
   compose("");
+  attached = [];
+  showAttached();
   notes.clear();
   answered.clear();
   status = element("div", "status", "Thinking…");
-  const asked = element("div", "user", text);
+  const asked = bubble(text, images);
   messages.append(asked, status);
   bottom();
   reply = null;
@@ -470,7 +852,7 @@ async function send() {
     if (nearEnd || method === "approval") bottom();
   });
   try {
-    const result = await call("Prompt", {...settings, session}, text, channel);
+    const result = await call("Prompt", {...settings, session}, withFiles(text, images), datas(images), channel);
     session = result.session_id;
     active = result.exit_reason === "done";
     if (result.final_message) {
@@ -481,13 +863,14 @@ async function send() {
       const tokens = result.input_tokens + (result.cache_read_input_tokens || 0) + (result.cache_creation_input_tokens || 0) + result.output_tokens;
       $("#usage").textContent = tokens.toLocaleString() + " tokens";
     } else if (result.exit_reason === "cancelled") messages.append(element("div","status","Stopped"));
-    else report(result.exit_reason === "api_error" ? "Provider request failed. Check the model, key and connection." :
-      result.exit_reason.replaceAll("_"," "));
+    else report(result.exit_reason === "api_error" ? failure(result.error) : result.exit_reason.replaceAll("_"," "));
   } catch (err) {
     active = false;
     if (status.previousElementSibling === asked) {
       asked.remove();
       compose(text);
+      attached = [...images, ...attached];
+      showAttached();
     }
     report(err);
   } finally {
@@ -529,18 +912,43 @@ document.onkeydown = e => {
   }
 };
 
+// A newer release downloads in the background. Restarting installs it, and so does quitting.
+function update() {
+  call("Update").then(version => {
+    $("#update").title = "Cody " + version + " is ready";
+    $("#update").hidden = !version;
+  }, () => {});
+}
+$("#update").onclick = () => call("Restart").catch(report);
+
 async function init() {
+  update();
   $("#new").title = navigator.platform.includes("Mac") ? "New chat (⌘N)" : "New chat (Ctrl+N)";
   project = await call("Workspace");
-  if (project.path) {
-    $("#project span").textContent = project.name;
-    $("#project").title = project.path;
-  }
   providers = await call("Providers");
-  for (const p of providers) $("#provider").add(new Option(label(p.name), p.name));
   const p = providers.find(p => p.configured && !p.optional) || providers[0];
   settings = {...settings, provider:p.name, model:p.model};
   modelLabel();
   await refresh();
+  const untouched = () => settings.provider === p.name && !profiles.has(p.name) && !session && !busy;
+  const signed = accounts();
+  // Learn the newest model of each provider that can list them, and start on it
+  // unless a choice was made meanwhile.
+  await Promise.all(providers.filter(q => !q.login && q.name !== "custom").map(async q => {
+    const request = {provider: q.name, key: "", baseURL: ""};
+    const list = await call("Models", request).catch(() => null);
+    if (list) catalog.set(JSON.stringify(request), list);
+  }));
+  if (untouched() && settings.model === p.model) {
+    settings.model = newest(p);
+    modelLabel();
+  }
+  // Without an API key, start on an account that is already signed in.
+  await signed;
+  const account = providers.find(q => q.signedIn);
+  if (!p.configured && account && untouched()) {
+    settings = {...settings, provider: account.name, model: account.model};
+    modelLabel();
+  }
 }
 init();

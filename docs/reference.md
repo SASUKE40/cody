@@ -8,6 +8,10 @@ On Linux or macOS, install Rust 1.89 or newer, a C compiler and Python 3. From t
 
 The [binary installer](../scripts/install.sh) checks the SHA-256 digest before installing. Set `CODY_INSTALL_DIR` to change the default directory, `~/.local/bin`.
 
+## Update
+
+The terminal chat looks for a newer [release](https://github.com/SASUKE40/cody/releases/latest) while you work and installs it when you leave. `cody --update` installs the latest release at once. Cody Desktop downloads a newer release in the background, then installs it when you click **Restart to update** or quit. Every download must match the release’s `SHA256SUMS`. One-shot runs, `--rpc` and builds under a `target` directory never update on their own. Set `CODY_NO_UPDATE=1` to turn automatic updates off.
+
 ## How it works
 
 - Cody sends the conversation to the model. Then it runs the tool calls and adds the results.
@@ -40,7 +44,7 @@ Cody reports token counts when supplied by the provider. For models without buil
 
 ### Accounts
 
-Install your provider’s official CLI on `PATH`. In the TUI, type `/login chatgpt` to sign in and select that account. In Desktop, choose an account in model settings and click **Sign in**, then **Save**. If already signed in, select the account directly.
+Install your provider’s official CLI on `PATH`. In the TUI, type `/login chatgpt` to sign in and select that account. In Desktop, choose an account in model settings and click **Sign in**. Closing the settings saves them. If already signed in, select the account directly.
 
 | Account | Required client | Sign in from the shell | Select in Cody |
 | --- | --- | --- | --- |
@@ -68,7 +72,7 @@ Cody sets effort for Anthropic and selected Gemini and OpenAI models, including 
 
 ## Terminal
 
-Run `cody` to open a full-screen chat, or start with `cody --tui "review this change"`. Follow-ups share the conversation and Python interpreter. Cody asks before running each Python call.
+Run `cody` to open a full-screen chat, or start with `cody --tui "review this change"`. Follow-ups share the conversation and Python interpreter. Cody asks before running each Python call. Replies render Markdown headings, lists, code blocks, `code` and **bold**.
 
 | Key | Action |
 | --- | --- |
@@ -81,6 +85,8 @@ Run `cody` to open a full-screen chat, or start with `cody --tui "review this ch
 | Ctrl+C | Cancel while working or quit when idle |
 
 `/help` shows shortcuts. `/new` resets the conversation and Python. `/model` lists providers. `/model ollama/qwen3` starts fresh on another model. Use `/quit` to leave. To resume a saved TUI session, use `cody --tui --continue` and send your next message.
+
+Attach images with `/image path`, or drop or paste image files into the terminal. `cody --image shot.png "what is wrong here"` does the same for one run. Cody accepts PNG, JPEG, GIF and WebP up to 5 MB each. Images need an API provider. Accounts do not take them.
 
 `cody "task"` runs once. `--interactive` keeps the line prompt. Piped input, dumb terminals and `--rpc` skip the full-screen interface.
 
@@ -142,9 +148,11 @@ Run `cody --rpc --stream` with provider settings in the environment. Send one JS
 {"jsonrpc":"2.0","id":1,"method":"prompt","params":{"text":"Run the tests"}}
 ```
 
+`prompt` and `steer` accept `params.images`, an array of base64 PNG, JPEG, GIF or WebP images up to 5 MB each.
+
 While busy, use `steer` with `params.text` or `cancel` with no parameters. Use `status` for the busy flag. Requests are processed at action boundaries. Notifications include `delta` (streamed text) and `tool`. Closing stdin ends the session after the active prompt. Use `--session` or `--continue` for saved state. The interactive session picker is terminal-only.
 
-[Cody Desktop](../desktop/README.md) uses `--providers-json` for presets and credential availability, then `--rpc --stream --ask` for chat. With `--ask`, the engine sends an `approval` notification containing `params.code` and a unique `params.token`. Review the code and return that token with a boolean decision.
+[Cody Desktop](../desktop/README.md) uses `--providers-json` for presets and credential availability, `--accounts-json` for the accounts that are signed in, `--models-json` for the selected provider’s chat models (newest first), then `--rpc --stream --ask` for chat. With `--ask`, the engine sends an `approval` notification containing `params.code` and a unique `params.token`. Review the code and return that token with a boolean decision.
 
 ```json
 {"jsonrpc":"2.0","method":"approve","params":{"token":"<token from approval>","allow":true}}

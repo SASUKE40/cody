@@ -30,6 +30,17 @@ pub fn named(name: &str) -> Result<&'static Account, String> {
         .ok_or_else(|| "choose chatgpt, claude, gemini or copilot".into())
 }
 
+/// The accounts whose official client is installed and signed in, for pickers.
+/// Copilot keeps its sign-in to itself, so it only has to be installed.
+pub fn ready() -> Vec<&'static str> {
+    let Ok(scratch) = Scratch::new() else { return Vec::new() };
+    let dir = &scratch.0;
+    std::thread::scope(|scope| {
+        let checks: Vec<_> = ACCOUNTS.iter().map(|a| scope.spawn(move || a.check(dir).is_ok().then_some(a.name))).collect();
+        checks.into_iter().filter_map(|check| check.join().ok().flatten()).collect()
+    })
+}
+
 // Avoid loading configuration, hooks, instructions or executables from the project.
 struct Scratch(PathBuf);
 
@@ -161,6 +172,27 @@ impl Account {
         Ok(())
     }
 
+    /// The models the client offers this account, best first, for pickers.
+    /// Empty where the client does not say.
+    pub fn models(&self) -> Vec<String> {
+        match self.name {
+            "chatgpt" => self.catalog().unwrap_or_default(),
+            // Claude Code takes these names for the newest model of each line.
+            "claude" => ["fable", "opus", "sonnet"].map(String::from).to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    // Codex knows which models a ChatGPT plan includes. The API's list is another.
+    fn catalog(&self) -> Option<Vec<String>> {
+        let scratch = Scratch::new().ok()?;
+        let mut cmd = self.command(&scratch.0).ok()?;
+        let out = cmd.args(["debug", "models", "-c", "forced_login_method=\"chatgpt\""]).stderr(Stdio::null()).output().ok()?;
+        let listed: Value = serde_json::from_slice(&out.stdout).ok()?;
+        let models = listed["models"].as_array()?.iter().filter(|m| m["visibility"] == "list");
+        Some(models.filter_map(|m| m["slug"].as_str().map(str::to_owned)).collect())
+    }
+
     pub fn create(&self, provider: &Provider, system: &str, history: &[Value], tools: &Value) -> Result<Value, String> {
         let scratch = Scratch::new()?;
         let dir = &scratch.0;
@@ -250,17 +282,20 @@ impl Account {
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", self.client))?;
         let mut stdin = child.stdin.take().unwrap();
         let writer = std::thread::spawn(move || writeln!(stdin, "{prompt}"));
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
         if !out.status.success() {
-            return Err(format!(
-                "{} exited with {}. Check the model, plan limits and cody --login {}",
-                self.client, out.status, self.name
-            ));
+            return Err(match reason(&out.stderr).or_else(|| reason(&out.stdout)) {
+                Some(why) => format!("{}: {why}", self.client),
+                None => format!(
+                    "{} exited with {}. Check the model, plan limits and cody --login {}",
+                    self.client, out.status, self.name
+                ),
+            });
         }
         writer.join().map_err(|_| "account prompt interrupted")?.map_err(|e| e.to_string())?;
         let raw = String::from_utf8(out.stdout).map_err(|_| "invalid client output")?;
@@ -280,6 +315,19 @@ impl Account {
         }
         Ok(reply)
     }
+}
+
+/// What the client said went wrong: the message of its last error line.
+fn reason(output: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(output);
+    let line = text.lines().rev().find_map(|line| {
+        let line = line.trim();
+        ["ERROR:", "Error:", "error:"].iter().find_map(|prefix| line.strip_prefix(prefix))
+    })?;
+    let line = line.trim();
+    let message = serde_json::from_str::<Value>(line).ok().and_then(|v| v["error"]["message"].as_str().map(str::to_owned));
+    let message = message.unwrap_or_else(|| line.to_owned());
+    (!message.is_empty()).then(|| message.chars().take(300).collect())
 }
 
 fn parse(text: &str) -> Result<Value, String> {
@@ -302,6 +350,16 @@ fn parse(text: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_client_gives_its_reason() {
+        let codex = br#"warning: Model metadata not found
+ERROR: {"type":"error","status":400,"error":{"message":"The 'x' model is not supported when using Codex with a ChatGPT account."}}
+"#;
+        assert_eq!(reason(codex).unwrap(), "The 'x' model is not supported when using Codex with a ChatGPT account.");
+        assert_eq!(reason(b"Error: usage limit reached\n").unwrap(), "usage limit reached");
+        assert_eq!(reason(b"Traceback\n  AssertionError\nERROR:\n"), None);
+    }
 
     #[test]
     fn only_explicit_complete_code_can_be_a_tool_call() {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,6 +25,10 @@ type Desktop struct {
 	binary, folder string
 	agent          *worker
 	busy           bool
+	update         *update
+	catalog        catalog
+	// environment closes once the login shell's environment is imported.
+	environment chan struct{}
 }
 
 type provider struct {
@@ -82,7 +87,52 @@ func (d *Desktop) setFolder(name string) error {
 	return nil
 }
 
+// Attachment is a file picked or dropped for the next message. An image
+// carries its bytes. Any other file is named by path for Cody to read.
+type Attachment struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+	Type string `json:"type,omitempty"`
+	Data []byte `json:"data,omitempty"`
+}
+
+// imageLimit is the largest image read into the page, which shrinks it.
+const imageLimit = 32 << 20
+
+func (d *Desktop) PickFiles(ctx context.Context) ([]Attachment, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: mygo.CallerWindow(ctx), Title: "Attach files", Multiple: true})
+	if err != nil {
+		return nil, err
+	}
+	return d.Files(paths), nil
+}
+
+// Files describes picked or dropped paths. Unreadable ones are skipped.
+func (d *Desktop) Files(paths []string) []Attachment {
+	list := []Attachment{}
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil || !filepath.IsAbs(path) {
+			continue
+		}
+		file := Attachment{Path: path, Name: filepath.Base(path)}
+		if info.Mode().IsRegular() && info.Size() <= imageLimit {
+			if data, err := os.ReadFile(path); err == nil {
+				switch kind := http.DetectContentType(data); kind {
+				case "image/png", "image/jpeg", "image/gif", "image/webp":
+					file.Type, file.Data = kind, data
+				}
+			}
+		}
+		list = append(list, file)
+	}
+	return list
+}
+
 func (d *Desktop) Providers() ([]provider, error) {
+	if d.environment != nil {
+		<-d.environment
+	}
 	data, err := command(d.binary, "--providers-json").Output()
 	if err != nil {
 		return nil, errors.New("Could not start the bundled Cody engine. Keep both executables together.")
@@ -94,8 +144,8 @@ func (d *Desktop) Providers() ([]provider, error) {
 	return list, nil
 }
 
-func (d *Desktop) Prompt(ctx context.Context, settings Settings, text string, events *mygo.Channel[string]) (Summary, error) {
-	return d.prompt(ctx, settings, text, events.Send)
+func (d *Desktop) Prompt(ctx context.Context, settings Settings, text string, images []string, events *mygo.Channel[string]) (Summary, error) {
+	return d.prompt(ctx, settings, text, images, events.Send)
 }
 
 // titleBarHeight is the height of the page's header (--bar in web/style.css).
@@ -122,9 +172,19 @@ func main() {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	d := &Desktop{binary: filepath.Join(filepath.Dir(exe), name)}
+	d := &Desktop{binary: filepath.Join(filepath.Dir(exe), name), environment: make(chan struct{})}
+	go func() {
+		importShell()
+		close(d.environment)
+	}()
+	// Without a folder argument Cody works in the home folder, so the first
+	// message needs no folder picker.
+	folder, _ := os.UserHomeDir()
 	if len(os.Args) == 2 {
-		if err := d.setFolder(os.Args[1]); err != nil {
+		folder = os.Args[1]
+	}
+	if folder != "" {
+		if err := d.setFolder(folder); err != nil {
 			log.Print(err)
 		}
 	}
@@ -147,6 +207,8 @@ func main() {
 			TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: titleBarHeight,
 			TrafficLightPosition: &mygo.Point{X: 18, Y: (titleBarHeight - 14) / 2},
 			BackgroundColor:      "light-dark(#fcfcfa, #0f1218)",
+			// A right click offers no Inspect Element.
+			Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled},
 		})
 		if runtime.GOOS == "darwin" {
 			_ = mygo.App.Dock.SetIcon(icon)
@@ -154,7 +216,13 @@ func main() {
 			_ = w.SetIcon(icon)
 		}
 	})
-	mygo.App.OnQuit(d.shutdown)
+	// Quitting installs a downloaded update, so the next launch runs it.
+	mygo.App.OnQuit(func() {
+		d.shutdown()
+		if err := d.install(); err != nil {
+			log.Print(err)
+		}
+	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}

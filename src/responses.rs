@@ -12,6 +12,9 @@ pub fn request(model: &str, system: &str, history: &[Value], tools: &Value) -> V
         for b in blocks {
             input.push(match b["type"].as_str() {
                 Some("text") => json!({"role":role, "content":b["text"]}),
+                Some("image") => {
+                    json!({"role":role, "content":[{"type":"input_image", "image_url":crate::image::url(b)}]})
+                }
                 Some("tool_use") => json!({
                     "type":"function_call", "call_id":b["id"], "name":b["name"], "arguments":b["input"].to_string()
                 }),
@@ -86,4 +89,18 @@ pub fn response(raw: Value) -> Result<Value, String> {
             "cache_read_input_tokens":cached, "cache_creation_input_tokens":written
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_become_input_images() {
+        let image = json!({"type":"image", "source":{"type":"base64", "media_type":"image/jpeg", "data":"abc"}});
+        let history = [json!({"role":"user", "content":[{"type":"text", "text":"look"}, image]})];
+        let input = request("m", "s", &history, &json!([]))["input"].clone();
+        assert_eq!(input[0], json!({"role":"user", "content":"look"}));
+        assert_eq!(input[1]["content"], json!([{"type":"input_image", "image_url":"data:image/jpeg;base64,abc"}]));
+    }
 }

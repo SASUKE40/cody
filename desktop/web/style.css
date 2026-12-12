@@ -52,15 +52,18 @@ button, .brand, .bottom, header, .toolbar, .suggestions, .row, .search { display
 button { cursor: pointer; border-radius: 7px; padding: 7px 10px; font-weight: 500; white-space: nowrap; transition: background .12s, color .12s; }
 button:hover { background: var(--hover); }
 button:disabled { opacity: .5; cursor: default; }
-:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+:focus-visible { outline: 2px solid color-mix(in srgb, var(--ink) 22%, transparent); outline-offset: 1px; }
 button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .primary { background: var(--ink); color: var(--paper); }
 .primary:hover { background: color-mix(in srgb, var(--ink) 84%, var(--paper)); }
 
 aside { flex: none; width: 236px; padding: 0 12px; border-right: 1px solid var(--line); background: var(--rail); display: flex; flex-direction: column; }
-.brand { height: var(--bar); margin: 0 0 6px; padding-left: max(10px, calc(var(--left) - 12px)); font-size: 17px; font-weight: 650; letter-spacing: -.02em; gap: 8px; }
+/* Window buttons on the left get a line of their own above the brand. */
+aside::before { content: ""; flex: none; height: min(var(--bar) - 12px, var(--left) * 99); margin-inline: -12px; }
+.brand { height: var(--bar); margin: 0 0 6px; padding-left: 10px; font-size: 17px; font-weight: 650; letter-spacing: -.02em; gap: 8px; }
 .brand img { width: 22px; height: 22px; }
-#new, .search { padding: 7px 10px; }
+#new, .search, nav button, #update { height: 34px; }
+#new, .search { padding: 0 10px; }
 #new { font-weight: 550; }
 .search { margin: 2px 0 10px; color: var(--muted); border-radius: 7px; }
 .search:focus-within { background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
@@ -68,9 +71,10 @@ aside { flex: none; width: 236px; padding: 0 12px; border-right: 1px solid var(-
 .search input::placeholder { color: var(--muted); }
 nav { overflow: auto; flex: 1; }
 nav p { font-size: 11.5px; font-weight: 550; color: var(--muted); margin: 14px 10px 4px; }
-nav button { width: 100%; font-size: 13px; padding: 6px 10px; margin-bottom: 1px; color: var(--sub); }
+nav button { width: 100%; font-size: 13px; padding: 0 10px; margin-bottom: 4px; color: var(--sub); }
 nav button:hover { color: var(--ink); }
 nav button[aria-current] { color: var(--ink); background: var(--soft); font-weight: 550; }
+#update { margin-bottom: 10px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-weight: 550; }
 .bottom { border-top: 1px solid var(--line); justify-content: space-between; padding-block: 10px; color: var(--sub); }
 .bottom button:hover { color: var(--ink); }
 
@@ -78,8 +82,10 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 header { height: var(--bar); padding: 0 calc(14px + var(--right)) 0 14px; flex: none; color: var(--sub); gap: 4px; }
 aside[hidden] ~ main header { padding-left: calc(14px + var(--left)); }
 /* The page draws the title bar: these areas move the window. */
-.brand, header { --app-region: drag; user-select: none; -webkit-user-select: none; }
-#project { max-width: 58%; color: var(--ink); font-size: 13.5px; font-weight: 550; }
+aside::before, .brand, header { --app-region: drag; }
+/* Only the conversation and fields hold text worth selecting. */
+body { user-select: none; -webkit-user-select: none; }
+#messages, #error, input, textarea { user-select: text; -webkit-user-select: text; }
 #usage { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .column { width: min(720px, 88%); margin-inline: auto; }
 #compose { padding-block: 12px 24px; flex: none; }
@@ -94,9 +100,21 @@ h1 { margin: 10px 0 28px; font-size: clamp(24px, 2.6vw, 30px); line-height: 1.2;
 #composer:focus-within { border-color: color-mix(in srgb, var(--ink) 28%, var(--line)); }
 textarea { display: block; width: 100%; padding: 2px 4px; font-size: 15px; line-height: 1.55; resize: none; outline: none !important; max-height: 24vh; }
 textarea::placeholder { color: var(--muted); }
+#attachments { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+#attachments button { padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; font-size: 12.5px; color: var(--sub); gap: 6px; }
+#attachments button.file { padding: 0 10px; height: 34px; max-width: 220px; }
+#attachments span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#attachments button.file:hover { color: var(--ink); text-decoration: line-through; }
+#attachments canvas { display: block; height: 56px; width: auto; }
+#attachments button:hover canvas { opacity: .4; }
 .toolbar { margin-top: 10px; }
 #model { padding: 5px 8px; font-size: 12.5px; color: var(--sub); max-width: 60%; gap: 5px; }
-#model:hover { color: var(--ink); }
+#attach { padding: 5px; color: var(--sub); }
+#model:hover, #attach:hover { color: var(--ink); }
+/* A provider's mark, or its initial when it has none. */
+i { display: flex; flex: none; font-style: normal; }
+.logo { width: 14px; height: 14px; fill: currentColor; stroke: none; }
+i b { width: 16px; height: 16px; border-radius: 4px; background: var(--soft); font-size: 10px; font-weight: 650; line-height: 16px; text-align: center; }
 #send, #stopTask { margin-left: auto; border-radius: 50%; width: 32px; height: 32px; padding: 0; justify-content: center; }
 #send svg { width: 17px; height: 17px; stroke-width: 2.2; }
 #stopTask svg { width: 15px; height: 15px; }
@@ -109,6 +127,8 @@ textarea::placeholder { color: var(--muted); }
 #messages { overflow-wrap: anywhere; padding: 8px 0 16px; }
 .user, .answer { white-space: pre-wrap; font-size: 14.5px; line-height: 1.65; }
 .user { background: var(--soft); border-radius: 14px; margin: 24px 0 20px auto; padding: 9px 15px; max-width: 80%; width: fit-content; }
+.user canvas { display: block; max-width: 100%; max-height: 200px; margin-top: 8px; border-radius: 8px; }
+.user canvas:first-child { margin-top: 0; }
 .answer { margin: 14px 0; padding-left: 34px; min-height: 22px; background: url(icon.png) left 1px / 22px auto no-repeat; }
 .answer :is(p, ul, ol, h3) { margin: 0 0 10px; }
 .answer > :last-child { margin-bottom: 0; }
@@ -136,17 +156,34 @@ details .output { background: var(--rail); color: var(--ink); border: 1px solid 
 #error, .failed { color: var(--warn); }
 #error { margin-bottom: 10px; font-size: 13px; overflow-wrap: anywhere; max-height: 80px; overflow-y: auto; }
 
-dialog { background: var(--panel); color: var(--ink); width: min(420px,90%); border: 1px solid var(--line); border-radius: 14px; padding: 22px; box-shadow: 0 24px 64px -16px #0f142140; }
+dialog { overflow: visible; background: var(--panel); color: var(--ink); width: min(420px,90%); border: 1px solid var(--line); border-radius: 14px; padding: 22px; box-shadow: 0 24px 64px -16px #0f142140; }
 dialog::backdrop { background: #0f121866; backdrop-filter: blur(2px); }
 h2 { font-size: 17px; font-weight: 650; letter-spacing: -.02em; margin: 0; }
 .row { justify-content: space-between; }
 #close { padding: 5px; color: var(--muted); }
 #close:hover { color: var(--ink); }
-dialog label { display: block; font-size: 12.5px; font-weight: 550; color: var(--sub); margin-block: 16px; }
-dialog input, dialog select { width: 100%; display: block; padding: 8px 10px; margin-top: 6px; border: 1px solid var(--line); background: var(--paper); border-radius: 7px; font-size: 13.5px; font-weight: 400; color: var(--ink); outline: none; }
-dialog :is(input, select):focus { border-color: color-mix(in srgb, var(--ink) 35%, var(--line)); }
-dialog .primary { padding-inline: 20px; }
+dialog label, .field { display: block; font-size: 12.5px; font-weight: 550; color: var(--sub); margin-block: 16px; }
+dialog input, .combo > button { width: 100%; height: 38px; padding: 8px 10px; margin-top: 6px; border: 1px solid var(--line); background: var(--paper); border-radius: 7px; font-size: 13.5px; font-weight: 400; color: var(--ink); }
+dialog input { display: block; }
+/* Fields darken their border instead of showing a ring. */
+dialog input:focus-visible, .combo > button:focus-visible { outline: none; }
+dialog input:focus, .combo > button:focus-visible, .combo > button[aria-expanded=true] { border-color: color-mix(in srgb, var(--ink) 35%, var(--line)); }
+.combo { position: relative; }
+.combo > button span { flex: 1; text-align: left; }
+.menu { position: absolute; z-index: 1; inset: 42px 0 auto; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 12px 32px -12px #0f142140; }
+.menu input { margin: 0 0 6px; }
+.list { display: flex; flex-direction: column; gap: 3px; max-height: 204px; overflow-y: auto; }
+.list button { flex: none; }
+.list button { width: 100%; padding: 6px 8px; font-size: 13px; font-weight: 400; color: var(--ink); }
+.list button[aria-selected=true] { background: var(--soft); }
+/* A provider that still needs a key or a sign-in. */
+.list button.off { color: var(--muted); }
+.list small { flex: none; margin-left: auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; color: var(--muted); }
+.list p { margin: 8px; font-size: 12.5px; font-weight: 400; color: var(--muted); }
 #notice { font-size: 12.5px; color: var(--muted); }
+#notice:empty, #actions:has(#login[hidden]):has(#notice:empty) { display: none; }
+#login { padding: 7px 14px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+.combo > button small { flex: none; font-size: 11.5px; color: var(--muted); }
 
 @media(max-width:950px) {
   aside { width: 200px; padding: 0 8px; }

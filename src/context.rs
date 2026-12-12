@@ -52,7 +52,17 @@ pub fn instructions(agents: bool, skills: &[String], extensions: &[String]) -> R
 }
 
 pub fn note(history: &mut Vec<Value>, text: &str) {
-    let block = json!({"type":"text","text":text});
+    push(history, json!({"type":"text","text":text}));
+}
+
+/// Add images to the user message that carries their note.
+pub fn attach(history: &mut Vec<Value>, images: Vec<Value>) {
+    for image in images {
+        push(history, image);
+    }
+}
+
+fn push(history: &mut Vec<Value>, block: Value) {
     if let Some(last) = history.last_mut().filter(|m| m["role"] == "user") {
         if let Some(s) = last["content"].as_str() {
             last["content"] = json!([{"type":"text","text":s}]);
@@ -75,10 +85,20 @@ fn excerpt(s: &str, n: usize) -> String {
     format!("{head} … {tail}")
 }
 
+fn images(message: &Value) -> impl Iterator<Item = &Value> {
+    message["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "image")
+}
+
 // Estimate with serialized bytes so this works offline on any provider.
+// An image costs about a page of text, whatever its size in base64.
+fn size(messages: &[Value]) -> usize {
+    let data: usize = messages.iter().flat_map(images).map(|b| crate::image::data(b).len().saturating_sub(4096)).sum();
+    serde_json::to_vec(messages).unwrap().len() - data
+}
+
 // Keep tool results next to their calls even when a single result dominates.
 pub fn compact(history: &mut Vec<Value>, task: &str, limit: usize, force: bool) -> bool {
-    let before = serde_json::to_vec(history).unwrap().len();
+    let before = size(history);
     if history.len() < 3 || (!force && before <= limit) {
         return false;
     }
@@ -87,7 +107,7 @@ pub fn compact(history: &mut Vec<Value>, task: &str, limit: usize, force: bool) 
     let mut used = task.len();
     // Select only complete pairs. The last user message may contain steering.
     while start >= 3 && history[start - 2]["role"] == "assistant" && history[start - 1]["role"] == "user" {
-        let bytes = serde_json::to_vec(&history[start - 2..start]).unwrap().len();
+        let bytes = size(&history[start - 2..start]);
         if start != history.len() && used + bytes > target * 2 / 3 {
             break;
         }
@@ -132,8 +152,14 @@ pub fn compact(history: &mut Vec<Value>, task: &str, limit: usize, force: bool) 
             }
         }
     }
+    // The task keeps its images. Later ones go with their messages.
+    let dropped = history[1..start].iter().flat_map(images).count();
+    if dropped > 0 {
+        notes.push(format!("[{dropped} earlier images dropped]"));
+    }
     let mut reduced = vec![];
     note(&mut reduced, task);
+    attach(&mut reduced, images(&history[0]).cloned().collect());
     let summary = format!(
         "Files reported edited: {}\nEarlier work (excerpts):\n{}\nRecent errors:\n{}",
         excerpt(&edits.into_iter().collect::<Vec<_>>().join(", "), target / 12),
@@ -144,9 +170,36 @@ pub fn compact(history: &mut Vec<Value>, task: &str, limit: usize, force: bool) 
         note(&mut reduced, &summary);
     }
     reduced.extend(tail);
-    if serde_json::to_vec(&reduced).unwrap().len() >= before {
+    if size(&reduced) >= before {
         return false;
     }
     *history = reduced;
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_weigh_little_and_stay_with_the_task() {
+        let image = |data: &str| json!({"type":"image", "source":{"type":"base64", "media_type":"image/png", "data":data}});
+        let big = "A".repeat(1 << 20);
+        let mut history = vec![];
+        note(&mut history, "task");
+        attach(&mut history, vec![image(&big)]);
+        assert!(size(&history) < 5000);
+        for i in 0..40 {
+            history.push(json!({"role":"assistant", "content":[{"type":"text", "text":"x".repeat(400)}]}));
+            note(&mut history, &format!("note {i}"));
+            if i == 0 {
+                attach(&mut history, vec![image("later")]);
+            }
+        }
+        assert!(compact(&mut history, "task", 9000, false));
+        assert_eq!(history[0]["content"][0]["text"], "task");
+        assert_eq!(history[0]["content"][1], image(&big));
+        assert!(history[0]["content"][2]["text"].as_str().unwrap().contains("[1 earlier images dropped]"));
+        assert!(!serde_json::to_string(&history).unwrap().contains("later"));
+    }
 }

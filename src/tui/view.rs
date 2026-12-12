@@ -2,7 +2,7 @@ use super::App;
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
     queue,
-    style::{Color, Print, ResetColor, SetForegroundColor},
+    style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor},
     terminal::{self, Clear, ClearType},
 };
 use std::io::{self, Write};
@@ -52,6 +52,111 @@ fn wrap(s: &str, width: usize) -> Vec<String> {
 
 fn put(buf: &mut Vec<u8>, x: usize, y: usize, color: Color, s: &str) -> io::Result<()> {
     queue!(buf, MoveTo(x as u16, y as u16), SetForegroundColor(color), Print(s), ResetColor)
+}
+
+/// Text in one color, bold or not.
+type Span = (Color, bool, String);
+
+fn row(buf: &mut Vec<u8>, x: usize, y: usize, spans: &[Span]) -> io::Result<()> {
+    queue!(buf, MoveTo(x as u16, y as u16))?;
+    for (color, bold, s) in spans {
+        if *bold {
+            queue!(buf, SetAttribute(Attribute::Bold))?;
+        }
+        // ResetColor also ends bold.
+        queue!(buf, SetForegroundColor(*color), Print(s), ResetColor)?;
+    }
+    Ok(())
+}
+
+fn pair<'a>(s: &'a str, mark: &str) -> Option<(&'a str, &'a str)> {
+    let rest = s.strip_prefix(mark)?;
+    let end = rest.find(mark).filter(|&n| n > 0)?;
+    Some((&rest[..end], &rest[end + mark.len()..]))
+}
+
+// `code` and **bold**, as in Desktop.
+fn inline(mut s: &str, color: Color, bold: bool, out: &mut Vec<Span>) {
+    while let Some(c) = s.chars().next() {
+        if let Some((code, rest)) = pair(s, "`") {
+            out.push((GOLD, bold, code.into()));
+            s = rest;
+        } else if let Some((strong, rest)) = pair(s, "**") {
+            inline(strong, color, true, out);
+            s = rest;
+        } else {
+            match out.last_mut() {
+                Some((c0, b0, text)) if *c0 == color && *b0 == bold => text.push(c),
+                _ => out.push((color, bold, c.into())),
+            }
+            s = &s[c.len_utf8()..];
+        }
+    }
+}
+
+// A list marker and the item's text.
+fn item(s: &str) -> Option<(String, &str)> {
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    let (marker, rest) = if digits > 0 {
+        (format!("{}.", &s[..digits]), s[digits..].strip_prefix(['.', ')'])?)
+    } else {
+        ("•".into(), s.strip_prefix(['-', '*', '+'])?)
+    };
+    let text = rest.trim_start();
+    (text.len() < rest.len()).then_some((marker, text))
+}
+
+// Wrap styled text by cell width, like `wrap`. Wrapped lines start with `hang`.
+fn flow(spans: Vec<Span>, hang: &Span, width: usize) -> Vec<Vec<Span>> {
+    let mut lines = vec![Vec::new()];
+    let mut used = 0;
+    for (color, bold, text) in spans {
+        let mut part = String::new();
+        for c in text.chars() {
+            let n = c.width().unwrap_or(0);
+            if used + n > width {
+                lines.last_mut().unwrap().push((color, bold, std::mem::take(&mut part)));
+                lines.push(vec![hang.clone()]);
+                used = hang.2.width();
+            }
+            used += n;
+            part.push(c);
+        }
+        lines.last_mut().unwrap().push((color, bold, part));
+    }
+    lines
+}
+
+// The Markdown subset Desktop renders: code fences, headings, lists and
+// paragraphs. Only model replies use it. Code under review stays verbatim.
+fn markdown(text: &str, width: usize) -> Vec<Vec<Span>> {
+    let mut lines = Vec::new();
+    let mut fenced = false;
+    for line in text.split('\n') {
+        let body = line.trim_start();
+        if body.starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        let mut spans = Vec::new();
+        let mut hang = (TEXT, false, String::new());
+        let level = body.bytes().take_while(|b| *b == b'#').count();
+        if fenced {
+            hang = (LINE, false, "│ ".into());
+            spans.extend([hang.clone(), (GOLD, false, line.into())]);
+        } else if (1..=6).contains(&level) && body[level..].starts_with(' ') {
+            inline(body[level..].trim(), BLUE, true, &mut spans);
+        } else if let Some((marker, text)) = item(body) {
+            let indent = line[..line.len() - body.len()].width().min(width / 3);
+            spans.push((BLUE, false, format!("{}{marker} ", " ".repeat(indent))));
+            hang.2 = " ".repeat(indent + marker.width() + 1);
+            inline(text, TEXT, false, &mut spans);
+        } else {
+            inline(line, TEXT, false, &mut spans);
+        }
+        lines.extend(flow(spans, &hang, width));
+    }
+    lines
 }
 
 fn clip(s: &str, width: usize) -> String {
@@ -120,7 +225,7 @@ impl App {
                 put(&mut out, x, start + (visible - 4) / 2 + i, BLUE, s)?;
             }
         } else {
-            let mut lines = Vec::new();
+            let mut lines: Vec<Vec<Span>> = Vec::new();
             for (role, text) in self.messages.iter().rev() {
                 let accent = match *role {
                     "You" => MINT,
@@ -130,16 +235,25 @@ impl App {
                     _ => BLUE,
                 };
                 let color = if *role == "Result" { FAINT } else { TEXT };
-                lines.push((TEXT, String::new()));
-                lines.extend(wrap(&clean(text), width - 2).into_iter().rev().map(|s| (color, format!("  {s}"))));
-                lines.push((accent, role.to_string()));
+                let text = clean(text);
+                let body = if *role == "Cody" {
+                    markdown(&text, width - 2)
+                } else {
+                    wrap(&text, width - 2).into_iter().map(|s| vec![(color, false, s)]).collect()
+                };
+                lines.push(Vec::new());
+                lines.extend(body.into_iter().rev().map(|mut spans| {
+                    spans.insert(0, (TEXT, false, "  ".into()));
+                    spans
+                }));
+                lines.push(vec![(accent, false, role.to_string())]);
                 if lines.len() >= visible + self.scroll {
                     break;
                 }
             }
             self.scroll = self.scroll.min(lines.len().saturating_sub(visible));
-            for (i, (color, s)) in lines.iter().skip(self.scroll).take(visible).rev().enumerate() {
-                put(&mut out, left, start + i, *color, s)?;
+            for (i, spans) in lines.iter().skip(self.scroll).take(visible).rev().enumerate() {
+                row(&mut out, left, start + i, spans)?;
             }
         }
 
@@ -170,7 +284,12 @@ impl App {
             "/help"
         };
         let status = if self.status.is_empty() { "Ask before running" } else { &self.status };
-        put(&mut out, left, rows - 2, if self.busy { BLUE } else { FAINT }, &clip(status, width - hint.width() - 1))?;
+        let status = match self.images.len() {
+            0 => status.to_string(),
+            1 => format!("1 image attached  ·  {status}"),
+            n => format!("{n} images attached  ·  {status}"),
+        };
+        put(&mut out, left, rows - 2, if self.busy { BLUE } else { FAINT }, &clip(&status, width - hint.width() - 1))?;
         put(&mut out, end - hint.width(), rows - 2, FAINT, hint)?;
         if !reviewing {
             queue!(out, MoveTo((left + 2 + cx) as u16, (bar + 1 + cy - offset) as u16), Show)?;
@@ -192,5 +311,18 @@ mod tests {
         let shown = clean("x\x1b[2J\r\u{202e}y\nz");
         assert!(!shown.contains(['\x1b', '\r', '\u{202e}']));
         assert!(shown.ends_with("y\nz"));
+    }
+
+    #[test]
+    fn markdown_replies() {
+        let text = |line: &[Span]| line.iter().map(|s| s.2.as_str()).collect::<String>();
+        let shown = markdown("# Plan\nUse `cargo test` **now**, not 2 * 3\n- one\n  2) two\n```rust\n**x**\n```\n**open", 40);
+        let plain: Vec<_> = shown.iter().map(|l| text(l)).collect();
+        assert_eq!(plain, ["Plan", "Use cargo test now, not 2 * 3", "• one", "  2. two", "│ **x**", "**open"]);
+        assert_eq!(shown[0], [(BLUE, true, "Plan".into())]);
+        assert!(shown[1].contains(&(GOLD, false, "cargo test".into())) && shown[1].contains(&(TEXT, true, "now".into())));
+        // Wrapped items align under their text and code keeps its gutter.
+        let wrapped: Vec<_> = markdown("- ab界cd\n```\nabcdef", 6).iter().map(|l| text(l)).collect();
+        assert_eq!(wrapped, ["• ab界", "  cd", "│ abcd", "│ ef"]);
     }
 }
