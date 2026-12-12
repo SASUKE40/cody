@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" width="64" height="64" alt="">
+<img src="docs/assets/logo.svg" width="96" height="96" alt="Cody logo">
 
 # Cody
+
+**One loop. One tool.**
 
 A coding agent with only one code tool.
 
@@ -11,27 +13,35 @@ A coding agent with only one code tool.
 
 [Website](https://sasuke40.github.io/cody/) · [Desktop](desktop/README.md) · [Docs](docs/reference.md) · [Benchmarks](docs/reference.md#compare-cody-and-pi) · [TLA+ model](spec/README.md)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-dark.png">
+  <img src="docs/assets/desktop-light.png" width="760" alt="Cody Desktop with a chat open. Cody runs Python to repair a test.">
+</picture>
+
 </div>
 
-Cody gives the model one tool, `code`. The model writes Python, Cody runs it, and the imports, variables and functions stay for the next call. There is no separate tool for reading files, editing them or running commands. The model does all of that in Python and builds its own helpers as it goes.
+Cody gives the model one tool: `code`. The model writes Python. Cody runs the Python and keeps the session for the next call. The model uses Python to read files, change files and run commands.
 
-- **One engine, three ways to use it.** A terminal chat, a [desktop app](desktop/README.md) and one-shot runs for scripts all drive the same Rust binary.
-- **Your model.** Thirteen hosted providers, local Ollama and LM Studio, any OpenAI-compatible endpoint, and your ChatGPT, Claude, Gemini or GitHub Copilot plan.
-- **You stay in control.** Cody can ask before each Python call. You can steer a running task, cancel it, cap its spending and resume it later.
-- **Images.** Attach screenshots from the command line, the chat or the desktop app.
-- **Small.** Cody is one binary that needs only Python 3, and it [updates itself](docs/reference.md#update).
+- **One engine.** The terminal chat, the [desktop app](desktop/README.md) and one-shot runs use the same binary.
+- **Your model.** Use a provider key, a local model, or your ChatGPT, Claude, Gemini or GitHub Copilot plan.
+- **Your control.** Cody can ask before each Python call. You can steer, cancel, limit and resume a task.
+- **Small.** Cody is one binary. It needs only Python 3, and it [updates itself](docs/reference.md#update).
 
-## Quick start
-
-Install the CLI on Linux or macOS (x86-64 or ARM64). You need Python 3 and curl.
+## Install
 
 ```sh
 curl -fsSL https://github.com/SASUKE40/cody/releases/latest/download/install.sh | sh
 ```
 
-Add `~/.local/bin` to your `PATH` if necessary. On Windows, download the [CLI](https://github.com/SASUKE40/cody/releases/latest/download/cody-windows-x86_64.exe). The [desktop app](https://github.com/SASUKE40/cody/releases/latest) runs on macOS, Windows and Linux. You can also [build from source](docs/reference.md#build-from-source).
+This command installs the CLI on Linux and macOS. Python 3 is necessary. If the shell does not find `cody`, add `~/.local/bin` to your `PATH`.
 
-Set a provider key, then open the chat in your project.
+- **Windows:** download the [CLI](https://github.com/SASUKE40/cody/releases/latest/download/cody-windows-x86_64.exe).
+- **Desktop app:** download it for macOS, Windows or Linux from the [latest release](https://github.com/SASUKE40/cody/releases/latest).
+- **Source:** refer to [Build from source](docs/reference.md#build-from-source).
+
+## Use
+
+Set a provider key. Then start the chat in your project.
 
 ```sh
 export GEMINI_API_KEY=...
@@ -39,54 +49,40 @@ cody
 ```
 
 > [!WARNING]
-> Cody runs code with your permissions. Use an isolated workspace. The chat asks before each Python call, and [`--ask`](docs/reference.md#permissions) does the same for one-shot runs.
+> Cody runs code with your permissions. Use an isolated workspace. The chat asks before each Python call.
 
-## Terminal chat
+In the chat:
 
-Run `cody` for a full-screen chat. Follow-ups share the conversation and the Python session. Replies render Markdown.
+- Type `/` to see the commands. `/model` changes the model, and `/login` signs in to a plan.
+- Send a message while Cody works to change its direction.
+- Press Esc to cancel the task.
 
-Type `/` to see the commands. The arrows choose one, and Enter accepts it.
+The [terminal reference](docs/reference.md#terminal) lists all the keys.
 
-```text
-❯ /
-────────────────────────────────────────────────────────────────────────
-→ model provider/model  Choose the provider and model
-  login account         Sign in with a ChatGPT, Claude, Gemini or Copilot plan
-  image path            Attach an image to your next message
-  new                   Start a new conversation
-  cancel                Stop the running task
-  help                  Show commands and keys
-  quit                  Leave Cody
-```
+### One-shot runs
 
-`/model` lists the providers you can use now, then each provider's models, newest first. While Cody works, send a message to steer it, or press Esc to cancel. The [terminal reference](docs/reference.md#terminal) lists every key.
-
-## One-shot runs
-
-Pass a task to run it once and print the answer. This is the form for scripts and CI.
+Give a task as an argument. Cody does the task one time and prints the answer. Use this in scripts and in CI.
 
 ```sh
-cody --ask --provider gemini "Fix the failing test"
-cody --ask --model ollama/qwen3 "Explain this project"
+cody --ask "Fix the failing test"
 cody --image shot.png "What is wrong in this screenshot?"
-cody --continue "Now run the whole suite"
+cody --continue "Now run all the tests"
 ```
 
 | To | Use |
 | --- | --- |
 | Ask before each Python call | `--ask` |
-| Run in a Linux sandbox with no network | [`--sandbox`](docs/reference.md#permissions), or `--readonly` |
-| Cap the cost | [`--budget 2`](docs/reference.md#limits), `--token-budget 50000` or `--max-turns 12` |
-| Pick up a saved conversation | [`--continue`](docs/reference.md#sessions-and-steering), `--resume` or `--session <id>` |
-| Drive Cody from another program | [`--rpc --stream`](docs/reference.md#json-rpc) |
-
-## Desktop
-
-[Cody Desktop](desktop/README.md) is a window on the same engine. It reads the API keys your shell exports and finds the accounts you are signed in to, so the providers you can use are ready when it opens. Attach images and files, review each Python call, and change direction while it works.
+| Run in a Linux sandbox without a network | [`--sandbox`](docs/reference.md#permissions) or `--readonly` |
+| Limit the cost | [`--budget 2`](docs/reference.md#limits), `--token-budget 50000` or `--max-turns 12` |
+| Continue a saved conversation | [`--continue`](docs/reference.md#sessions-and-steering), `--resume` or `--session <id>` |
+| Control Cody from a different program | [`--rpc --stream`](docs/reference.md#json-rpc) |
 
 ## Models
 
-With one provider key in your environment, Cody uses that provider. Choose another with `--provider`, `--model provider/model` or `/model` in the chat. `cody --providers` prints this list.
+Cody uses the provider whose key is in your environment. To use a different one, use `--provider`, `--model provider/model`, or `/model` in the chat. Use a model that supports function calls.
+
+<details>
+<summary>Providers and keys</summary>
 
 | Provider | Key | Default model |
 | --- | --- | --- |
@@ -106,11 +102,9 @@ With one provider key in your environment, Cody uses that provider. Choose anoth
 | `ollama`, `lmstudio` | Optional | Name one with `--model` |
 | `custom` | `CODY_API_KEY`, optional | Any OpenAI-compatible API through `--base-url` |
 
-Choose a model that supports function calls. [Choose a model](docs/reference.md#choose-a-model) covers gateways, base URLs and reasoning effort.
+</details>
 
-### Use a plan instead of a key
-
-Cody can work through the official CLI of a plan you already pay for. Install that CLI, then type `/login` in the chat or run `cody --login claude`.
+You can also use a plan that you pay for. Install the official CLI of the plan. Then type `/login` in the chat or run `cody --login claude`.
 
 | Plan | Client | Select with |
 | --- | --- | --- |
@@ -119,25 +113,26 @@ Cody can work through the official CLI of a plan you already pay for. Install th
 | Gemini | [Gemini CLI](https://geminicli.com/docs/get-started/) | `/model gemini-cli` |
 | GitHub Copilot | [Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli) | `/model copilot` |
 
-The client keeps the sign-in. Cody never reads its tokens. Plans do not take images, budgets or effort settings. [Accounts](docs/reference.md#accounts) has the details.
+The client keeps the sign-in. Cody does not read its tokens. A plan does not accept images, budgets or effort settings. Refer to [Choose a model](docs/reference.md#choose-a-model) and [Accounts](docs/reference.md#accounts) for the details.
 
 ## How it works
 
 1. Cody sends the conversation to the model.
-2. The model replies with Python for the `code` tool. Cody runs it in the session and returns the output.
+2. The model replies with Python for the `code` tool. Cody runs the Python and returns the output.
 3. A reply without a tool call ends the task.
 
-Long conversations are compacted automatically, and the model can shorten its own history. Every run writes its messages, token counts and cost to `.cody` in the project. [How it works](docs/reference.md#how-it-works) and [Run files](docs/reference.md#run-files) say more. The loop is also specified in [TLA+](spec/README.md).
+Cody shortens a long conversation automatically. Each run writes its messages, token counts and cost to `.cody` in the project. The loop has a [TLA+ specification](spec/README.md).
 
 ## More
 
 | Topic | Where |
 | --- | --- |
 | Project instructions, skills and Python extensions | [Instructions and extensions](docs/reference.md#instructions-and-extensions) |
-| Sandboxing and approvals | [Permissions](docs/reference.md#permissions) |
+| Sandbox and approvals | [Permissions](docs/reference.md#permissions) |
 | Budgets, context size and retries | [Limits](docs/reference.md#limits) |
-| Benchmarks against other agents | [Compare Cody and Pi](docs/reference.md#compare-cody-and-pi) |
-| Building the desktop app | [Cody Desktop](desktop/README.md#build) |
+| Run files and the loop in detail | [How it works](docs/reference.md#how-it-works), [Run files](docs/reference.md#run-files) |
+| Benchmarks | [Compare Cody and Pi](docs/reference.md#compare-cody-and-pi) |
+| Build the desktop app | [Cody Desktop](desktop/README.md#build) |
 
 ## Star history
 

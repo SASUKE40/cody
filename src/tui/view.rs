@@ -2,14 +2,13 @@ use super::App;
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
     queue,
-    style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor},
+    style::{Attribute, Color, Colored, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor},
     terminal::{self, Clear, ClearType},
 };
 use std::io::{self, Write};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const BLUE: Color = Color::AnsiValue(75);
-const MINT: Color = Color::AnsiValue(78);
 const FAINT: Color = Color::AnsiValue(245);
 const LINE: Color = Color::AnsiValue(240);
 const GOLD: Color = Color::AnsiValue(179);
@@ -54,8 +53,73 @@ fn put(buf: &mut Vec<u8>, x: usize, y: usize, color: Color, s: &str) -> io::Resu
     queue!(buf, MoveTo(x as u16, y as u16), SetForegroundColor(color), Print(s), ResetColor)
 }
 
+// The logo, a letter C as a solid block, two pixels to a cell.
+// T is its top, F its front, S a side, L the floor of the opening and D its back.
+const LOGO: [&str; 12] = [
+    ".TT......",
+    "FTTTT....",
+    "FFTTTTT..",
+    "FFFFTTTTT",
+    "FFFFFFTSS",
+    "FFDDFFFSS",
+    "FFDDLFFS.",
+    "FFFLLLL..",
+    "FFFFFLLLL",
+    "..FFFFFSS",
+    "....FFFSS",
+    "......FS.",
+];
+
+fn logo(buf: &mut Vec<u8>, x: usize, y: usize) -> io::Result<()> {
+    // Without color the shades cannot tell two faces apart, so the mark is one
+    // solid shape and its opening is left empty.
+    let plain = Colored::ansi_color_disabled_memoized();
+    let tone = |c: u8| match c {
+        b'T' => Some(Color::AnsiValue(153)),
+        b'F' => Some(BLUE),
+        b'S' => Some(Color::AnsiValue(25)),
+        b'L' if !plain => Some(Color::AnsiValue(68)),
+        b'D' if !plain => Some(Color::AnsiValue(24)),
+        _ => None,
+    };
+    for (i, rows) in LOGO.chunks(2).enumerate() {
+        queue!(buf, MoveTo(x as u16, (y + i) as u16))?;
+        for (&a, &b) in rows[0].as_bytes().iter().zip(rows[1].as_bytes()) {
+            match (tone(a), tone(b)) {
+                (None, None) => queue!(buf, Print(' '))?,
+                (Some(a), None) => queue!(buf, SetForegroundColor(a), Print('▀'), ResetColor)?,
+                (None, Some(b)) => queue!(buf, SetForegroundColor(b), Print('▄'), ResetColor)?,
+                (Some(a), Some(b)) if a == b || plain => queue!(buf, SetForegroundColor(a), Print('█'), ResetColor)?,
+                (Some(a), Some(b)) => queue!(buf, SetForegroundColor(a), SetBackgroundColor(b), Print('▀'), ResetColor)?,
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Text in one color, bold or not.
 type Span = (Color, bool, String);
+
+/// A row on a background that runs the full width.
+fn band(buf: &mut Vec<u8>, x: usize, y: usize, width: usize, back: Color, spans: &[Span]) -> io::Result<()> {
+    queue!(buf, MoveTo(x as u16, y as u16), SetBackgroundColor(back))?;
+    let mut used = 0;
+    for (color, _, s) in spans {
+        queue!(buf, SetForegroundColor(*color), Print(s))?;
+        used += s.width();
+    }
+    queue!(buf, Print(" ".repeat(width.saturating_sub(used))), ResetColor)
+}
+
+/// A count in few characters: 23, 4.7k, 64k, 1.0M.
+fn short(n: u64) -> String {
+    let (value, unit) = match n {
+        0..=999 => return n.to_string(),
+        1_000..=999_999 => (n as f64 / 1e3, "k"),
+        _ => (n as f64 / 1e6, "M"),
+    };
+    if value < 10.0 { format!("{value:.1}{unit}") } else { format!("{value:.0}{unit}") }
+}
 
 fn row(buf: &mut Vec<u8>, x: usize, y: usize, spans: &[Span]) -> io::Result<()> {
     queue!(buf, MoveTo(x as u16, y as u16))?;
@@ -228,13 +292,6 @@ impl App {
         let left = (cols - width) / 2;
         let end = left + width;
 
-        let top = if rows > 16 { 1 } else { 0 };
-        put(&mut out, left, top, BLUE, "◆  Cody")?;
-        let dir = clip(&self.directory, (width / 3).min(30));
-        put(&mut out, left + 9, top, FAINT, &dir)?;
-        let model = clip(&self.model, width.saturating_sub(11 + dir.width()));
-        put(&mut out, end - model.width(), top, FAINT, &model)?;
-
         let input_width = width - 4;
         let draft = clean(&self.editor.text.iter().collect::<String>());
         let before = clean(&self.editor.text[..self.editor.cursor].iter().collect::<String>());
@@ -249,61 +306,88 @@ impl App {
         }
         let reviewing = self.pending.is_some();
         let height = if reviewing { 1 } else { editor.len().min((rows / 4).clamp(1, 6)) };
-        let start = top + 2;
+        let start = if rows > 16 { 1 } else { 0 };
         // The command menu opens under the draft. A long one scrolls and counts its rows.
         let menu = self.menu();
         let pick = self.pick.min(menu.len().saturating_sub(1));
-        let room = (rows - height - 5 - start).min(7);
+        let room = (rows - height - 6 - start).min(7);
         let shown = if menu.len() <= room { menu.len() } else { room - 1 };
         let below = if menu.len() <= room { shown } else { room };
-        let bar = rows - height - 4 - below;
+        let bar = rows - height - 5 - below;
         let visible = bar - start;
-        if self.messages.is_empty() && visible >= 6 && width >= 40 {
-            let art = [
-                "╭───────╮   ▄▀▀▀         █     ",
-                "│  ❯‿╹  │   █    ▄▀▄ ▄▀▀█ █  █",
-                "╰─── ▬ ─╯   ▀▄▄▄ ▀▄▀ ▀▄▄█ ▀▄▄█",
-                "                            ▄▀",
+        if self.messages.is_empty() && visible >= 8 && width >= 40 {
+            let name = [
+                "▄▀▀▀         █     ",
+                "█    ▄▀▄ ▄▀▀█ █  █",
+                "▀▄▄▄ ▀▄▀ ▀▄▄█ ▀▄▄█",
+                "                ▄▀",
             ];
-            let x = left + (width - art[0].width()) / 2;
-            for (i, s) in art.iter().enumerate() {
-                put(&mut out, x, start + (visible - 4) / 2 + i, BLUE, s)?;
+            let mark = LOGO[0].len();
+            let x = left + (width - mark - 3 - name[0].width()) / 2;
+            let y = start + (visible - 6) / 2;
+            logo(&mut out, x, y)?;
+            for (i, s) in name.iter().enumerate() {
+                put(&mut out, x + mark + 3, y + 1 + i, BLUE, s)?;
             }
             let tips = clip(&format!("v{}  ·  / commands  ·  Alt+Enter new line  ·  Ctrl+C quit", env!("CARGO_PKG_VERSION")), width);
-            if visible >= 8 {
-                put(&mut out, left + (width - tips.width()) / 2, start + (visible - 4) / 2 + 5, FAINT, &tips)?;
+            if visible >= 10 {
+                put(&mut out, left + (width - tips.width()) / 2, y + 7, FAINT, &tips)?;
             }
         } else {
-            let mut lines: Vec<Vec<Span>> = Vec::new();
+            // The user's words stand on a band in the terminal's theme. A terminal that
+            // does not say its theme gets a band with its own text color.
+            let (back, ink) = match self.light {
+                Some(true) => (Color::AnsiValue(254), TEXT),
+                Some(false) => (Color::AnsiValue(236), TEXT),
+                None => (Color::AnsiValue(238), Color::AnsiValue(255)),
+            };
+            // Without color there is no band, so a mark starts the user's words.
+            let plain = Colored::ansi_color_disabled_memoized();
+            let mut lines: Vec<(Option<Color>, Vec<Span>)> = Vec::new();
             for (role, text) in self.messages.iter().rev() {
-                let accent = match *role {
-                    "You" => MINT,
-                    "Python" | "Notice" => GOLD,
-                    "Error" => Color::Red,
-                    "Result" => FAINT,
-                    _ => BLUE,
-                };
-                let color = if *role == "Result" { FAINT } else { TEXT };
                 let text = clean(text);
-                // Code and its output keep their columns. Everything else wraps at words.
-                let body = match *role {
-                    "Cody" => markdown(&text, width - 2),
-                    "Python" | "Result" => wrap(&text, width - 2).into_iter().map(|s| vec![(color, false, s)]).collect(),
-                    _ => prose(&text, color, width - 2),
-                };
-                lines.push(Vec::new());
-                lines.extend(body.into_iter().rev().map(|mut spans| {
-                    spans.insert(0, (TEXT, false, "  ".into()));
-                    spans
-                }));
-                lines.push(vec![(accent, false, role.to_string())]);
+                lines.push((None, Vec::new()));
+                if *role == "You" {
+                    let edge = (!plain).then(|| (Some(back), Vec::new()));
+                    lines.extend(edge.clone());
+                    lines.extend(prose(&text, ink, width - 4).into_iter().enumerate().rev().map(|(i, mut spans)| {
+                        spans.insert(0, (ink, false, if plain && i == 0 { "❯ " } else { "  " }.into()));
+                        (Some(back), spans)
+                    }));
+                    lines.extend(edge);
+                } else {
+                    let accent = match *role {
+                        "Python" | "Notice" => GOLD,
+                        "Error" => Color::Red,
+                        "Result" => FAINT,
+                        _ => BLUE,
+                    };
+                    let color = if *role == "Result" { FAINT } else { TEXT };
+                    // Code and its output keep their columns. Everything else wraps at words.
+                    let body = match *role {
+                        "Cody" => markdown(&text, width - 2),
+                        "Python" | "Result" => wrap(&text, width - 2).into_iter().map(|s| vec![(color, false, s)]).collect(),
+                        _ => prose(&text, color, width - 2),
+                    };
+                    lines.extend(body.into_iter().rev().map(|mut spans| {
+                        spans.insert(0, (TEXT, false, "  ".into()));
+                        (None, spans)
+                    }));
+                    // Cody's replies need no name: they are the plain text between the bands.
+                    if *role != "Cody" {
+                        lines.push((None, vec![(accent, false, role.to_string())]));
+                    }
+                }
                 if lines.len() >= visible + self.scroll {
                     break;
                 }
             }
             self.scroll = self.scroll.min(lines.len().saturating_sub(visible));
-            for (i, spans) in lines.iter().skip(self.scroll).take(visible).rev().enumerate() {
-                row(&mut out, left, start + i, spans)?;
+            for (i, (back, spans)) in lines.iter().skip(self.scroll).take(visible).rev().enumerate() {
+                match back {
+                    Some(back) => band(&mut out, left, start + i, width, *back, spans)?,
+                    None => row(&mut out, left, start + i, spans)?,
+                }
             }
         }
 
@@ -348,15 +432,30 @@ impl App {
         } else {
             "/  Commands"
         };
-        let status = if self.status.is_empty() { "Ask before running" } else { &self.status };
-        let status = match self.images.len() {
-            0 => status.to_string(),
-            1 => format!("1 image attached  ·  {status}"),
-            n => format!("{n} images attached  ·  {status}"),
+        // Two lines at the bottom. The first has the folder, what Cody is doing and the keys for it.
+        let attached = match self.images.len() {
+            0 => String::new(),
+            1 => "1 image attached".into(),
+            n => format!("{n} images attached"),
         };
-        let hint = if hint.width() + 12 > width { "" } else { hint };
-        put(&mut out, left, rows - 2, if self.busy { BLUE } else { FAINT }, &clip(&status, width - hint.width() - 1))?;
-        put(&mut out, end - hint.width(), rows - 2, FAINT, hint)?;
+        let between = if attached.is_empty() || self.status.is_empty() { "" } else { "  ·  " };
+        let status = clip(&format!("{attached}{between}{}", self.status), width / 2);
+        let gap = if status.is_empty() { 0 } else { 4 };
+        let hint = if status.width() + gap + hint.width() > width * 2 / 3 { "" } else { hint };
+        let right = status.width() + if hint.is_empty() { 0 } else { gap + hint.width() };
+        put(&mut out, left, rows - 3, FAINT, &clip(&self.folder, width.saturating_sub(right + 2)))?;
+        put(&mut out, end - right, rows - 3, if self.busy { BLUE } else { FAINT }, &status)?;
+        put(&mut out, end - hint.width(), rows - 3, FAINT, hint)?;
+        // The second has what the chat has sent and received, its cost when the model
+        // has a price, how full the context is before Cody shortens it, and the model.
+        let model = clip(&self.model, width / 2);
+        let limit = self.args.context_tokens as u64;
+        let full = self.usage.context as f64 * 100.0 / limit as f64;
+        let full = if full < 10.0 { format!("{full:.1}") } else { format!("{full:.0}") };
+        let cost = self.usage.cost.map(|c| format!(" ${c:.3}")).unwrap_or_default();
+        let used = format!("↑{} ↓{}{cost} {full}%/{} (auto)", short(self.usage.input), short(self.usage.output), short(limit));
+        put(&mut out, left, rows - 2, FAINT, &clip(&used, width - model.width() - 2))?;
+        put(&mut out, end - model.width(), rows - 2, FAINT, &model)?;
         if !reviewing {
             queue!(out, MoveTo((left + 2 + cx) as u16, (bar + 1 + cy - offset) as u16), Show)?;
         }

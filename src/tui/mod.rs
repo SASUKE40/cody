@@ -13,9 +13,9 @@ use crossterm::{
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    io,
+    io::{self, Write},
     sync::mpsc::{self, Receiver, TryRecvError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use worker::Worker;
 
@@ -25,6 +25,15 @@ impl Drop for Screen {
         let _ = execute!(io::stdout(), DisableBracketedPaste, LeaveAlternateScreen, Show);
         let _ = terminal::disable_raw_mode();
     }
+}
+
+/// What the worker has used so far. It reports this after each reply.
+#[derive(Default)]
+struct Usage {
+    input: u64,
+    output: u64,
+    cost: Option<f64>,
+    context: u64,
 }
 
 #[derive(Default)]
@@ -117,7 +126,11 @@ struct App {
     pending: Option<String>,
     status: String,
     scroll: usize,
-    directory: String,
+    /// The working folder, with the home folder written as a tilde.
+    folder: String,
+    usage: Usage,
+    /// Whether the terminal has a light background, when it says.
+    light: Option<bool>,
     /// The chosen row of the command menu.
     pick: usize,
     /// The models each provider has named, and the provider being asked.
@@ -146,6 +159,7 @@ impl App {
             }
         }
         self.worker = Some(Worker::start(&flags)?);
+        self.usage = Usage::default();
         Ok(())
     }
 
@@ -318,16 +332,8 @@ impl App {
             }
             self.busy = false;
             self.pending = None;
-            self.status = if reason == "done" {
-                let n: u64 = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
-                    .iter()
-                    .filter_map(|k| r[k].as_u64())
-                    .sum();
-                let cost = r["cost_usd"].as_f64().map(|c| format!(" · ${c:.3}")).unwrap_or_default();
-                format!("{} tokens{cost}", crate::thousands(n))
-            } else {
-                reason.replace('_', " ")
-            };
+            // The bottom line already shows what a finished task used.
+            self.status = if reason == "done" { String::new() } else { reason.replace('_', " ") };
         } else {
             match msg["method"].as_str() {
                 Some("delta") => {
@@ -338,6 +344,15 @@ impl App {
                     } else {
                         self.push("Cody", text);
                     }
+                }
+                Some("usage") => {
+                    let n = |k: &str| p[k].as_u64().unwrap_or(0);
+                    self.usage = Usage {
+                        input: n("input_tokens"),
+                        output: n("output_tokens"),
+                        cost: p["cost_usd"].as_f64(),
+                        context: n("context_tokens"),
+                    };
                 }
                 Some("approval") => {
                     self.pending = p["token"].as_str().map(str::to_owned);
@@ -506,8 +521,46 @@ pub fn run(args: Args) -> io::Result<i32> {
     code
 }
 
+/// How bright a color is, from the terminal's reply to a color question: rgb:ffff/ffff/ffff.
+fn bright(reply: &str) -> Option<bool> {
+    let mut parts = reply.split_once("rgb:")?.1.split('/').map(|part| {
+        let hex: String = part.chars().take_while(char::is_ascii_hexdigit).take(4).collect();
+        let most = (1u32 << (4 * hex.len() as u32)) - 1;
+        Some(u32::from_str_radix(&hex, 16).ok()? as f64 / most as f64)
+    });
+    let (r, g, b) = (parts.next()??, parts.next()??, parts.next()??);
+    Some(0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5)
+}
+
+/// Asks the terminal for its background color. A terminal that does not answer
+/// may still give its colors in COLORFGBG, as text;background.
+fn light() -> Option<bool> {
+    let mut out = io::stdout();
+    let _ = out.write_all(b"\x1b]11;?\x1b\\").and_then(|_| out.flush());
+    let until = Instant::now() + Duration::from_millis(150);
+    let mut reply = String::new();
+    // The reply arrives as keys: the escapes around it carry Alt or Ctrl, its text does not.
+    while event::poll(until.saturating_duration_since(Instant::now())).unwrap_or(false) {
+        let Ok(Event::Key(k)) = event::read() else { continue };
+        match k.code {
+            KeyCode::Char(c) if !k.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL) => reply.push(c),
+            _ if reply.contains("rgb:") => break,
+            _ => {}
+        }
+    }
+    bright(&reply).or_else(|| {
+        let back: u8 = std::env::var("COLORFGBG").ok()?.rsplit(';').next()?.parse().ok()?;
+        Some(back == 7 || back == 15)
+    })
+}
+
 fn chat(mut args: Args) -> io::Result<i32> {
-    let directory = std::env::current_dir()?.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let folder = std::env::current_dir()?.to_string_lossy().into_owned();
+    let folder = match folder.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
+        _ => folder,
+    };
     let model = Provider::resolve(args.provider.clone(), args.model.clone(), args.base_url.clone())
         .map(|p| format!("{} / {}", p.name, p.model))
         .unwrap_or_else(|_| "/model".into());
@@ -515,7 +568,6 @@ fn chat(mut args: Args) -> io::Result<i32> {
     let mut app = App {
         images: std::mem::take(&mut args.images),
         args,
-        directory,
         model,
         worker: None,
         editor: Editor::default(),
@@ -524,6 +576,9 @@ fn chat(mut args: Args) -> io::Result<i32> {
         busy: false,
         status: String::new(),
         scroll: 0,
+        folder,
+        usage: Usage::default(),
+        light: None,
         pick: 0,
         listed: HashMap::new(),
         listing: None,
@@ -533,6 +588,7 @@ fn chat(mut args: Args) -> io::Result<i32> {
     };
     terminal::enable_raw_mode()?;
     let _screen = Screen;
+    app.light = light();
     execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste, Hide)?;
     if !first.is_empty() && !app.submit(first, false)? {
         return Ok(0);

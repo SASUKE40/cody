@@ -81,6 +81,16 @@ impl Totals {
         Some(cost)
     }
 
+    /// The running use a chat shows: everything sent, everything written, the cost and the last call's size.
+    fn report(&self, priced: bool) -> Value {
+        json!({
+            "input_tokens": self.input + self.cache_read + self.cache_write,
+            "output_tokens": self.output,
+            "cost_usd": priced.then_some(self.cost),
+            "context_tokens": self.context,
+        })
+    }
+
     fn atif(&self, priced: bool) -> atif::Totals {
         atif::Totals {
             input: self.input,
@@ -437,6 +447,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         };
         recoveries = 0;
         let call_cost = totals.add(&resp["usage"], price);
+        ui::event(args.rpc, "usage", totals.report(priced));
         append_jsonl(&trajectory, &json!({"type": "response", "turn": turn, "effort": effort, "response": resp}));
         let content = resp["content"].as_array().cloned().unwrap_or_default();
         let stop = resp["stop_reason"].as_str().unwrap_or("");

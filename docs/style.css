@@ -56,16 +56,15 @@ p code { font-size: .88em; color: var(--ink); }
 .wrap { width: min(1080px, 88%); margin-inline: auto; }
 
 header { position: sticky; top: 0; z-index: 1; background: color-mix(in srgb, var(--paper) 86%, transparent); backdrop-filter: saturate(1.4) blur(12px); border-bottom: 1px solid var(--line); }
-.bar, .brand, nav, .links, .button, .titlebar, .command { display: flex; align-items: center; }
+.bar, .brand, .links, .button, .titlebar, .command { display: flex; align-items: center; }
 .bar { height: 64px; font-size: 14px; }
 .brand { font-size: 20px; gap: 9px; font-weight: 700; letter-spacing: -.04em; }
 .brand img { width: 26px; height: 26px; }
-nav { margin-left: auto; gap: 32px; color: var(--text); }
-nav a:hover, .theme:hover { color: var(--ink); }
-.theme { margin-left: 28px; padding-left: 24px; border-left: 1px solid var(--line); color: var(--text); display: flex; height: 22px; align-items: center; }
+.theme:hover { color: var(--ink); }
+.theme { margin-left: auto; color: var(--text); display: flex; height: 22px; align-items: center; }
 .dark .moon, :root:not(.dark) .sun { display: none; }
 
-.hero { display: grid; align-items: center; grid-template-columns: 1fr 1fr; gap: 6%; padding-block: clamp(64px, 8vw, 120px); }
+.hero { display: grid; align-items: center; grid-template-columns: minmax(0, 4fr) minmax(0, 6fr); gap: 6%; padding-block: clamp(64px, 8vw, 120px); }
 h1 { font-size: clamp(52px, 6.4vw, 84px); letter-spacing: -.05em; line-height: 1.02; }
 h1 span { color: var(--blue); }
 .hero p { max-width: 400px; text-wrap: balance; font-size: clamp(17px, 1.4vw, 19px); line-height: 1.6; margin-block: 24px 36px; }
@@ -94,7 +93,9 @@ h1 span { color: var(--blue); }
   background: radial-gradient(var(--grid) 1px, transparent 1.2px) center/16px 16px;
   mask-image: radial-gradient(ellipse, black 40%, transparent 70%);
 }
-.art img { display: block; width: 100%; height: auto; }
+/* The app's window: one picture for each appearance. */
+.art img { display: block; width: 100%; height: auto; border-radius: 12px; box-shadow: 0 0 0 1px var(--line), 0 30px 60px -24px rgb(20 40 70 / .35); }
+.dark .art .light, :root:not(.dark) .art .dark { display: none; }
 
 .split, #start, #desktop { padding-block: clamp(64px, 7vw, 104px); }
 #start, #desktop { border-top: 1px solid var(--line); }
@@ -122,7 +123,6 @@ pre { margin: 22px 24px 0; overflow-wrap: anywhere; white-space: pre-wrap; font-
 .output { color: #9aa3b8; border-left: 1px solid #ffffff26; padding-left: 16px; }
 
 .instructions { row-gap: 64px; }
-.instructions p { font-size: 15px; margin-top: 12px; }
 .command { gap: 16px; padding: 14px 16px 14px 20px; font-size: 13.5px; border-radius: 10px; }
 .command code { overflow-wrap: anywhere; white-space: pre-wrap; }
 .command button { margin-left: auto; padding: 6px; border-radius: 6px; color: #8a92a6; }
@@ -135,8 +135,6 @@ pre { margin: 22px 24px 0; overflow-wrap: anywhere; white-space: pre-wrap; font-
 .downloads span { color: var(--text); }
 .downloads svg:not([hidden]) { margin-left: auto; color: var(--muted); }
 .downloads a:hover svg { color: var(--ink); }
-.downloads ~ p a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
-.downloads ~ p a:hover { text-decoration-color: currentColor; }
 #status:not(.error) {
   position: absolute;
   width: 1px;
@@ -164,11 +162,9 @@ pre { margin: 22px 24px 0; overflow-wrap: anywhere; white-space: pre-wrap; font-
 @media (max-width: 830px) {
   .hero, .split, .instructions { grid-template-columns: 1fr; gap: 32px; }
   .wrap { width: min(600px, 88%); }
-  nav { gap: 22px; }
   .hero { padding: 56px 0 24px; text-align: center; }
   .hero p { margin: 20px auto 28px; }
   .links { justify-content: center; }
-  .art { width: min(100%, 400px); margin: auto; }
   .split, #start { padding-block: 56px; }
   .ready .steps { display: flex; flex-wrap: wrap; gap: 0 18px; }
   .steps button { font-size: 14px; padding: 4px 0; border-left: 0; border-bottom: 2px solid transparent; }
@@ -177,8 +173,6 @@ pre { margin: 22px 24px 0; overflow-wrap: anywhere; white-space: pre-wrap; font-
 @media (max-width: 620px) {
   .bar { height: 58px; }
   .brand { font-size: 19px; }
-  nav a[href^="#"] { display: none; }
-  .theme { margin-left: 18px; padding-left: 16px; }
   .hero { padding-top: 44px; gap: 20px; }
   .hero p { font-size: 16px; }
   .button { padding: 0 16px; font-size: 14px; }
@@ -188,8 +182,6 @@ pre { margin: 22px 24px 0; overflow-wrap: anywhere; white-space: pre-wrap; font-
   .instructions > div { min-width: 0; }
 }
 @media (max-width: 375px) {
-  nav { gap: 14px; font-size: 13px; }
-  .theme { margin-left: 12px; padding-left: 12px; }
   .ready .steps { gap: 0 10px; }
   .steps button { font-size: 12px; }
 }

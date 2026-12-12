@@ -26,9 +26,9 @@ def mac_bundle(app):
     contents = app / "Contents"
     resources = contents / "Resources"
     resources.mkdir(parents=True, exist_ok=True)
-    png = (HERE / "web" / "icon.png").read_bytes()
-    # ic09 is the 512px PNG entry in an Apple icon file.
-    icon = struct.pack(">4sI4sI", b"icns", len(png) + 16, b"ic09", len(png) + 8)
+    png = (HERE / "app.png").read_bytes()
+    # ic10 is the 1024px PNG entry in an Apple icon file.
+    icon = struct.pack(">4sI4sI", b"icns", len(png) + 16, b"ic10", len(png) + 8)
     (resources / "Cody.icns").write_bytes(icon + png)
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT

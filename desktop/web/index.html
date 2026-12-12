@@ -11,8 +11,10 @@
 <body>
   <svg hidden aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
     <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="write" viewBox="0 0 24 24"><path d="M11 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/><path d="m9 15 .8-3.6L18 3.2a2 2 0 0 1 2.8 2.8l-8.2 8.2Z"/></symbol>
     <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></symbol>
     <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="chat" viewBox="0 0 24 24"><path d="M20 11.5a8 8 0 0 1-11.7 7.1L4 20l1.4-4.2A8 8 0 1 1 20 11.5Z"/></symbol>
     <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
     <symbol id="tune" viewBox="0 0 24 24"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></symbol>
     <symbol id="moon" viewBox="0 0 24 24"><path d="M20.8 13A9 9 0 0 1 11 3.2 9 9 0 1 0 20.8 13Z"/></symbol>
@@ -20,7 +22,6 @@
     <symbol id="arrow" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
     <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol>
     <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
-    <symbol id="clip" viewBox="0 0 24 24"><path d="m20.5 11.5-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.8-8.8a3.7 3.7 0 0 1 5.2 5.2l-8.7 8.7a1.8 1.8 0 0 1-2.6-2.6l8-8"/></symbol>
     <symbol id="file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Zm0 0v5h5"/></symbol>
     <!-- Provider marks from Simple Icons 16.40.0 (CC0). -->
     <symbol id="logo-anthropic" viewBox="0 0 24 24"><path d="M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z"/></symbol>
@@ -43,13 +44,12 @@
     <symbol id="logo-zai" viewBox="0 0 24 24" fill-rule="evenodd"><path d="M12.105 2L9.927 4.953H.653L2.83 2h9.276zM23.254 19.048L21.078 22h-9.242l2.174-2.952h9.244zM24 2L9.264 22H0L14.736 2H24z"/></symbol>
   </svg>
   <aside>
-    <div class="brand"><img src="icon.png" width="32" height="32" alt="">Cody</div>
-    <button id="new"><svg><use href="#plus"/></svg>New chat</button>
-    <label class="search"><svg><use href="#search"/></svg><input id="filter" type="search" placeholder="Search chats" aria-label="Search chats"></label>
+    <div class="brand"><img src="icon.png" width="32" height="32" alt="">Cody<button id="find" aria-label="Search chats" title="Search chats" aria-haspopup="dialog"><svg><use href="#search"/></svg></button></div>
+    <button id="new"><svg><use href="#write"/></svg>New chat</button>
     <nav id="history" aria-label="Project chats"></nav>
     <button id="update" hidden><svg><use href="#arrow"/></svg>Restart to update</button>
     <div class="bottom">
-      <button id="settings"><svg><use href="#tune"/></svg>Settings</button>
+      <button id="settings" aria-label="Settings" title="Settings"><svg><use href="#tune"/></svg></button>
       <button id="theme" aria-label="Toggle dark mode" title="Toggle dark mode"><svg><use href="#moon"/></svg></button>
     </div>
   </aside>
@@ -61,7 +61,7 @@
     <div id="scroll"><div id="messages" class="column" role="log" aria-label="Conversation"></div></div>
     <div class="column" id="compose">
       <div class="welcome">
-        <div class="art"><img src="cody.png" alt="" width="210" height="165"></div>
+        <div class="art"><img src="icon.png" alt="" width="112" height="112"></div>
         <h1>What are we building?</h1>
       </div>
       <div id="error" role="alert" hidden></div>
@@ -69,17 +69,12 @@
         <div id="attachments" hidden></div>
         <textarea id="prompt" aria-label="Message Cody" placeholder="Ask Cody anything…" rows="3" required></textarea>
         <div class="toolbar">
+          <button id="attach" type="button" aria-label="Attach images or files" title="Attach images or files"><svg><use href="#plus"/></svg></button>
           <button id="model" type="button"><i></i><span>Choose model</span><svg class="small"><use href="#down"/></svg></button>
-          <button id="attach" type="button" aria-label="Attach images or files" title="Attach images or files"><svg><use href="#clip"/></svg></button>
           <button id="send" class="primary" aria-label="Send" title="Send (Enter)"><svg><use href="#arrow"/></svg></button>
           <button id="stopTask" type="button" aria-label="Stop task" title="Stop at the next action" hidden><svg><use href="#stop"/></svg></button>
         </div>
       </form>
-      <div class="suggestions">
-        <button data-task="Explain how this project is organized and where to start.">Explore project</button>
-        <button data-task="Run the tests and fix any failures.">Fix failing tests</button>
-        <button data-task="Review the current changes for bugs and missing tests.">Review changes</button>
-      </div>
     </div>
   </main>
   <dialog aria-labelledby="heading">
@@ -107,6 +102,10 @@
       <label><span id="keyLabel">API key</span><input id="key" type="password" spellcheck="false" autocomplete="off" placeholder="Kept in memory only"></label>
       <div class="row" id="actions"><button type="button" id="login" hidden>Sign in</button><span id="notice"></span></div>
     </form>
+  </dialog>
+  <dialog id="finder" aria-label="Search chats">
+    <input id="query" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off" spellcheck="false" role="combobox" aria-controls="found" aria-expanded="true">
+    <div id="found" role="listbox" aria-label="Chats"></div>
   </dialog>
 </body>
 </html>
