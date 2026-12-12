@@ -594,7 +594,8 @@ fn sandbox_isolates_host_and_enforces_readonly() {
         std::fs::write(format!("{dir}/input"), "ok").unwrap();
         let code = r#"
 import os, socket
-assert read("input")=="ok"
+from pathlib import Path
+assert Path("input").read_text() == "ok"
 assert not os.getenv("PRIVATE_TEST_VALUE")
 assert os.path.isfile(context_path)
 assert not os.path.exists("/home/agent")
@@ -619,29 +620,50 @@ except OSError as error:
 }
 
 #[test]
-fn helpers_instructions_and_extensions() {
+fn code_starts_without_helpers_and_keeps_model_defined_functions() {
+    let dir = tempdir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(format!("{dir}/input"), "first\nsecond\n").unwrap();
+    let define = r#"
+assert {"read", "search", "edit", "shell"}.isdisjoint(globals())
+from pathlib import Path
+path = Path("input")
+def replace_once(old, new):
+    text = path.read_text()
+    assert text.count(old) == 1
+    path.write_text(text.replace(old, new))
+"#;
+    let (addr, seen) = serve(vec![
+        tool_use("define", define),
+        tool_use("reuse", "replace_once('first', 'fixed')\npath.read_text().splitlines()[0]"),
+        final_reply(),
+    ]);
+    let out = agent(".cody", &addr).current_dir(&dir).arg("fix input").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let req = seen.lock().unwrap();
+    for (_, body) in &req[1..] {
+        let result = &body["messages"].as_array().unwrap().last().unwrap()["content"][0];
+        assert_eq!(result["is_error"], false, "{result}");
+    }
+    let tools = req[0].1["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "code");
+    let description = tools[0]["description"].as_str().unwrap();
+    for helper in ["read(", "search(", "edit(", "shell("] {
+        assert!(!description.contains(helper), "{description}");
+    }
+    assert!(tool_result_text(&req[2].1).contains("fixed"));
+    assert_eq!(std::fs::read_to_string(format!("{dir}/input")).unwrap().lines().collect::<Vec<_>>(), ["fixed", "second"]);
+}
+
+#[test]
+fn instructions_and_extensions() {
     let dir = tempdir();
     std::fs::create_dir_all(format!("{dir}/.cody/skills/test")).unwrap();
     std::fs::write(format!("{dir}/AGENTS.md"), "project instructions").unwrap();
     std::fs::write(format!("{dir}/.cody/skills/test/SKILL.md"), "skill instructions").unwrap();
     std::fs::write(format!("{dir}/extension.py"), "def answer(): return 42").unwrap();
-    std::fs::write(format!("{dir}/input"), "first\nsecond\n").unwrap();
-    let code = r#"
-assert read('input',2,2)=='second\n'
-assert 'input:2:second' in search('second','input')
-with open('many', 'w') as f:
-    f.write('match\n' * 25)
-assert search('match','many').count('match') == 10
-assert search('match','many',limit=25).count('match') == 25
-edit('input','first','fixed')
-try:
-    edit('input','stale','wrong')
-except ValueError:
-    print('refused')
-shell('echo hello')
-answer()
-"#;
-    let (addr, seen) = serve(vec![tool_use("one", code), final_reply()]);
+    let (addr, seen) = serve(vec![tool_use("one", "answer()"), final_reply()]);
     let out =
         agent(".cody", &addr).current_dir(&dir).args(["--skill", "test", "--extension", "extension.py", "run"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -649,8 +671,7 @@ answer()
     let system = req[0].1["system"][0]["text"].as_str().unwrap();
     assert!(system.contains("project instructions") && system.contains("skill instructions"));
     let result = tool_result_text(&req[1].1);
-    assert!(result.contains("refused") && result.contains("hello") && result.contains("42"), "{result}");
-    assert_eq!(std::fs::read_to_string(format!("{dir}/input")).unwrap(), "fixed\nsecond\n");
+    assert!(result.contains("42"), "{result}");
 }
 
 #[test]

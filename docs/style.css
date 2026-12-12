@@ -113,7 +113,7 @@ h1 span { color: var(--blue); }
   min-width: 0;
   border: 1px solid #ffffff0f;
 }
-.terminal { padding-bottom: 28px; min-height: 236px; box-shadow: 0 1px 2px #0000000d, 0 16px 40px -16px #0f142140; }
+.terminal { padding-bottom: 28px; min-height: 300px; box-shadow: 0 1px 2px #0000000d, 0 16px 40px -16px #0f142140; }
 .titlebar { font-size: 13px; color: #8a92a6; border-bottom: 1px solid #ffffff12; padding: 13px 24px; }
 pre { margin: 22px 24px 0; overflow-wrap: anywhere; white-space: pre-wrap; font-size: inherit; line-height: inherit; }
 .terminal b { color: #a9bcff; font-weight: inherit; }
@@ -170,7 +170,6 @@ pre { margin: 22px 24px 0; overflow-wrap: anywhere; white-space: pre-wrap; font-
   .steps button { font-size: 14px; padding: 4px 0; border-left: 0; border-bottom: 2px solid transparent; }
   .instructions { gap: 20px; }
   .instructions > div:nth-child(3) { margin-top: 24px; }
-  .terminal { min-height: 220px; }
 }
 @media (max-width: 620px) {
   .bar { height: 58px; }
