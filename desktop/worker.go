@@ -22,14 +22,28 @@ type Settings struct {
 	BaseURL  string `json:"baseURL"`
 	Key      string `json:"key"`
 	Session  string `json:"session"`
+	Staged   bool   `json:"staged"`
+}
+
+type StageUsage struct {
+	Stage   string   `json:"stage"`
+	Elapsed float64  `json:"elapsed_secs"`
+	Input   int64    `json:"input_tokens"`
+	Read    int64    `json:"cache_read_input_tokens"`
+	Write   int64    `json:"cache_creation_input_tokens"`
+	Output  int64    `json:"output_tokens"`
+	Cost    *float64 `json:"cost_usd"`
 }
 
 type Summary struct {
-	Session string `json:"session_id"`
-	Reason  string `json:"exit_reason"`
-	Message string `json:"final_message"`
-	Input   int64  `json:"input_tokens"`
-	Output  int64  `json:"output_tokens"`
+	Session string       `json:"session_id"`
+	Reason  string       `json:"exit_reason"`
+	Message string       `json:"final_message"`
+	Input   int64        `json:"input_tokens"`
+	Output  int64        `json:"output_tokens"`
+	Read    int64        `json:"cache_read_input_tokens"`
+	Write   int64        `json:"cache_creation_input_tokens"`
+	Stages  []StageUsage `json:"stages,omitempty"`
 }
 
 type worker struct {
@@ -68,6 +82,9 @@ func (d *Desktop) start(s Settings) (*worker, error) {
 		return nil, errors.New("Enter a model ID")
 	}
 	args := []string{"--rpc", "--stream", "--ask", "--provider", p.Name, "--model", s.Model}
+	if s.Staged {
+		args = append(args, "--staged")
+	}
 	if p.Name == "custom" {
 		if s.BaseURL == "" {
 			return nil, errors.New("Enter a custom API base URL")
