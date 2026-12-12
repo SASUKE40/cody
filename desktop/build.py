@@ -1,5 +1,6 @@
 """Build and package Cody Desktop on the current platform."""
 
+import json
 import os
 import platform
 import plistlib
@@ -29,8 +30,14 @@ def mac_bundle(app):
     # ic09 is the 512px PNG entry in an Apple icon file.
     icon = struct.pack(">4sI4sI", b"icns", len(png) + 16, b"ic09", len(png) + 8)
     (resources / "Cody.icns").write_bytes(icon + png)
+    metadata = subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT
+    )
+    version = json.loads(metadata)["packages"][0]["version"]
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleName": "Cody",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": version,
         "CFBundleIdentifier": "com.github.sasuke40.cody",
         "CFBundleExecutable": "cody-desktop",
         "CFBundleIconFile": "Cody.icns",

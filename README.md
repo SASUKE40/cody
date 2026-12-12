@@ -15,7 +15,9 @@ A Rust coding agent built around one persistent Python session.
 
 ## Install
 
-Linux or macOS (x86-64 or ARM64) with Python 3 and curl.
+[Desktop downloads](https://github.com/SASUKE40/cody/releases/latest) · [Windows CLI](https://github.com/SASUKE40/cody/releases/latest/download/cody-windows-x86_64.exe)
+
+Linux or macOS CLI (x86-64 or ARM64) with Python 3 and curl.
 
 ```sh
 curl -fsSL https://github.com/SASUKE40/cody/releases/latest/download/install.sh | sh

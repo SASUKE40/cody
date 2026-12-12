@@ -2,7 +2,7 @@
 # The release workflow pins this installer to the version it ships with.
 set -eu
 
-version=v0.1.0
+version=v0.2.0
 url=https://github.com/SASUKE40/cody/releases/download/$version
 
 fail() {
