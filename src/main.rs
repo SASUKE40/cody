@@ -12,6 +12,7 @@ mod python;
 mod responses;
 mod session;
 mod stream;
+mod tui;
 mod ui;
 
 use cli::{Args, USAGE, parse_args};
@@ -237,6 +238,9 @@ fn main() {
 }
 
 fn run(args: Args) -> Result<i32, String> {
+    if args.tui {
+        return tui::run(args).map_err(|e| e.to_string());
+    }
     let mut ui = ui::Ui::new(args.interactive, args.rpc, args.ask, args.stream);
     let result = agent(args, &mut ui);
     if let Err(e) = &result {

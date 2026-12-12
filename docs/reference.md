@@ -44,6 +44,24 @@ Cody reports token counts when supplied by the provider. For models without buil
 
 Cody sets effort for Anthropic and selected Gemini and OpenAI models, including Gemini 4 Neon through a custom gateway. Other models keep their provider defaults. If a Chat Completions endpoint rejects `max` and lists `xhigh`, Cody retries with `xhigh`. Other effort rejections fall back to the provider default. Cody reports the change and keeps it for the rest of the run.
 
+## Terminal
+
+Run `cody` to open a full-screen chat, or start with `cody --tui "review this change"`. Follow-ups share the conversation and Python interpreter. Cody asks before running each Python call.
+
+| Key | Action |
+| --- | --- |
+| Enter | Send a message or steer a running task |
+| Alt+Enter | Insert a newline |
+| ↑ / ↓ | Recall prompts |
+| PgUp / PgDn | Scroll through replies and code |
+| Ctrl+Y / Ctrl+N | Run once or deny |
+| Esc | Cancel at the next action or clear the draft |
+| Ctrl+C | Cancel while working or quit when idle |
+
+`/help` shows shortcuts. `/new` resets the conversation and Python. `/model` lists providers. `/model ollama/qwen3` starts fresh on another model. Use `/quit` to leave. To resume a saved TUI session, use `cody --tui --continue` and send your next message.
+
+`cody "task"` runs once. `--interactive` keeps the line prompt. Piped input, dumb terminals and `--rpc` skip the full-screen interface.
+
 ## Sessions and steering
 
 Run `cody` for an interactive prompt. Use `--interactive` with an initial task to stay in the session after the answer. Each follow-up shares the same Python interpreter.

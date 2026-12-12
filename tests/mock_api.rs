@@ -953,3 +953,19 @@ fn rpc_approval_is_bound_to_one_call_and_fails_closed_on_eof() {
     assert_eq!(next()["result"]["exit_reason"], "cancelled");
     child.wait().unwrap();
 }
+
+#[test]
+fn full_screen_mode_leaves_pipes_and_rpc_alone() {
+    let state = tempdir();
+    let out = cody(&state).arg("--tui").output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("requires an interactive terminal"));
+    for mode in ["--interactive", "--rpc"] {
+        let out = cody(&state).args(["--tui", mode]).output().unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("choose one"));
+    }
+    let out = cody(&state).output().unwrap();
+    assert!(out.status.success());
+    assert!(!out.stdout.contains(&0x1b));
+}
