@@ -103,7 +103,15 @@ Run `cody --rpc --stream` with provider settings in the environment. Send one JS
 {"jsonrpc":"2.0","id":1,"method":"prompt","params":{"text":"Run the tests"}}
 ```
 
-While busy, use `steer` with `params.text` or `cancel` with no parameters. Use `status` for the busy flag. Requests are processed at action boundaries. Notifications include `delta` (streamed text), `tool` and `verify`. Closing stdin ends the session after the active prompt. Use `--session` or `--continue` for saved state. RPC does not accept interactive approvals or the session picker.
+While busy, use `steer` with `params.text` or `cancel` with no parameters. Use `status` for the busy flag. Requests are processed at action boundaries. Notifications include `delta` (streamed text), `tool` and `verify`. Closing stdin ends the session after the active prompt. Use `--session` or `--continue` for saved state. The interactive session picker is terminal-only.
+
+[Cody Desktop](../desktop/README.md) uses `--providers-json` for presets and credential availability, then `--rpc --stream --ask` for chat. With `--ask`, the engine sends an `approval` notification containing `params.code` and a unique `params.token`. Review the code and return that token with a boolean decision.
+
+```json
+{"jsonrpc":"2.0","method":"approve","params":{"token":"<token from approval>","allow":true}}
+```
+
+Set `allow` to `false` to deny one call. While waiting, `cancel` or EOF stops the run. A `tool_result` notification reports the call ID, output and error flag.
 
 ## Run files
 

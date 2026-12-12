@@ -1,0 +1,38 @@
+name: Cody Desktop
+
+on:
+  pull_request:
+    paths: ['desktop/**', 'src/**', 'Cargo.*', '.github/workflows/desktop.yml']
+  push:
+    branches: [main]
+    paths: ['desktop/**', 'src/**', 'Cargo.*', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Build, test and package
+        run: python desktop/build.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cody-desktop-${{ matrix.runner }}
+          path: target/desktop/cody-desktop-*
+          if-no-files-found: error

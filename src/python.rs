@@ -32,15 +32,20 @@ impl Python {
     }
 
     fn spawn(&self) -> std::io::Result<Proc> {
-        use std::os::unix::process::CommandExt;
         let mut cmd = self.execution.command()?;
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000).args(["-X", "utf8"]); // CREATE_NO_WINDOW
+        }
         let context = if self.execution.mode == Mode::Host {
             self.execution.state.join("context.json")
         } else {
             "/tmp/context.json".into()
         };
         let mut child = cmd
-            .process_group(0)
             .args(["-I", "-u", "-c", RUNNER])
             .env("CODY_CONTEXT", context)
             .env("PYTHONUNBUFFERED", "1")
@@ -65,6 +70,19 @@ impl Python {
     fn kill(&mut self) {
         if let Some(mut p) = self.proc.take() {
             // Kill the whole process group so subprocesses started by user code die too.
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                if let Some(root) = std::env::var_os("SystemRoot") {
+                    let _ = Command::new(std::path::Path::new(&root).join("System32/taskkill.exe"))
+                        .creation_flags(0x08000000)
+                        .args(["/F", "/T", "/PID", &p.child.id().to_string()])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+            }
+            #[cfg(unix)]
             let _ = Command::new("kill").args(["-9", "--"]).arg(format!("-{}", p.child.id())).status();
             let _ = p.child.kill();
             let _ = p.child.wait();

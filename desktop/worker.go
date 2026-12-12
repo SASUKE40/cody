@@ -1,0 +1,241 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+var errBusy = errors.New("Finish or stop the current task first")
+
+type Settings struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	BaseURL  string `json:"baseURL"`
+	Key      string `json:"key"`
+	Session  string `json:"session"`
+}
+
+type Summary struct {
+	Session string `json:"session_id"`
+	Reason  string `json:"exit_reason"`
+	Message string `json:"final_message"`
+	Input   int64  `json:"input_tokens"`
+	Output  int64  `json:"output_tokens"`
+}
+
+type worker struct {
+	cmd     *exec.Cmd
+	in      io.WriteCloser
+	replies *bufio.Scanner
+}
+
+// Never take executable names, additional flags, or environment variable names
+// from the page. Credentials only enter the agent's environment.
+func (d *Desktop) start(s Settings) (*worker, error) {
+	list, err := d.Providers()
+	if err != nil {
+		return nil, err
+	}
+	var p provider
+	for _, entry := range list {
+		if entry.Name == s.Provider {
+			p = entry
+			break
+		}
+	}
+	if p.Name == "" {
+		return nil, errors.New("Choose a provider")
+	}
+	if s.Key == "" && !p.Optional && !p.Configured {
+		return nil, fmt.Errorf("Set %s or enter an API key", p.Key)
+	}
+	if s.Model == "" {
+		s.Model = p.Model
+	}
+	if strings.TrimSpace(s.Model) == "" {
+		return nil, errors.New("Enter a model ID")
+	}
+	args := []string{"--rpc", "--stream", "--ask", "--provider", p.Name, "--model", s.Model}
+	if p.Name == "custom" {
+		if s.BaseURL == "" {
+			return nil, errors.New("Enter a custom API base URL")
+		}
+		args = append(args, "--base-url", s.BaseURL)
+	}
+	if s.Session != "" {
+		if !validID(s.Session) {
+			return nil, errors.New("Invalid session ID")
+		}
+		args = append(args, "--session", s.Session)
+	}
+	cmd := command(d.binary, args...)
+	cmd.Dir = d.folder
+	cmd.Env = os.Environ()
+	if s.Key != "" || p.Name == "custom" {
+		// Never send an inherited key to a URL supplied by the page.
+		cmd.Env = append(cmd.Env, p.Key+"="+s.Key)
+	}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		in.Close()
+		return nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		in.Close()
+		out.Close()
+		return nil, err
+	}
+	scan := bufio.NewScanner(out)
+	scan.Buffer(nil, 32<<20)
+	return &worker{cmd, in, scan}, nil
+}
+
+func (w *worker) send(method string, params any) error {
+	req := map[string]any{"jsonrpc": "2.0", "method": method, "params": params}
+	// Only the prompt expects a reply. The engine handles one prompt at a time.
+	if method == "prompt" {
+		req["id"] = 1
+	}
+	return json.NewEncoder(w.in).Encode(req)
+}
+
+func (w *worker) read(events func(string) error) (Summary, error) {
+	for w.replies.Scan() {
+		var msg struct {
+			Method string   `json:"method"`
+			Result *Summary `json:"result"`
+			Error  *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(w.replies.Bytes(), &msg); err != nil {
+			return Summary{}, err
+		}
+		if msg.Error != nil {
+			return Summary{}, errors.New(msg.Error.Message)
+		}
+		if msg.Result != nil {
+			return *msg.Result, nil
+		}
+		if msg.Method != "" {
+			if err := events(w.replies.Text()); err != nil {
+				return Summary{}, err
+			}
+		}
+	}
+	if err := w.replies.Err(); err != nil {
+		return Summary{}, err
+	}
+	return Summary{}, errors.New("Cody stopped before completing the task")
+}
+
+// One reader owns stdout for the whole prompt. Keep the lock free so approvals
+// and cancellation can reach the agent while a model or Python call is pending.
+func (d *Desktop) prompt(ctx context.Context, s Settings, text string, events func(string) error) (Summary, error) {
+	if strings.TrimSpace(text) == "" {
+		return Summary{}, errors.New("Enter a task")
+	}
+	d.mu.Lock()
+	if d.busy {
+		d.mu.Unlock()
+		return Summary{}, errBusy
+	}
+	if d.folder == "" {
+		d.mu.Unlock()
+		return Summary{}, errors.New("Open a project first")
+	}
+	if d.agent == nil {
+		w, err := d.start(s)
+		if err != nil {
+			d.mu.Unlock()
+			return Summary{}, err
+		}
+		d.agent = w
+	}
+	w := d.agent
+	d.busy = true
+	err := w.send("prompt", map[string]string{"text": text})
+	d.mu.Unlock()
+	stop := context.AfterFunc(ctx, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.agent == w && d.busy {
+			d.closeWorker()
+		}
+	})
+	var result Summary
+	if err == nil {
+		result, err = w.read(events)
+	}
+	stop()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.busy = false
+	if err != nil || result.Reason != "done" {
+		d.closeWorker()
+	}
+	return result, err
+}
+
+func (d *Desktop) Approve(token string, allow bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.agent == nil || !d.busy {
+		return errors.New("No active task")
+	}
+	return d.agent.send("approve", map[string]any{"token": token, "allow": allow})
+}
+
+func (d *Desktop) Cancel() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.agent == nil || !d.busy {
+		return nil
+	}
+	return d.agent.send("cancel", nil)
+}
+
+func (d *Desktop) Reset() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.busy {
+		return errBusy
+	}
+	d.closeWorker()
+	return nil
+}
+
+func (d *Desktop) shutdown() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.closeWorker()
+}
+
+// Caller holds mu. Closing stdin releases the session lock and lets the
+// engine reap its interpreter. Bound shutdown even if the API is offline.
+func (d *Desktop) closeWorker() {
+	if d.agent == nil {
+		return
+	}
+	w := d.agent
+	d.agent = nil
+	if d.busy {
+		_ = w.send("cancel", nil)
+	}
+	w.in.Close()
+	timer := time.AfterFunc(2*time.Second, func() { _ = w.cmd.Process.Kill() })
+	_ = w.cmd.Wait()
+	timer.Stop()
+}

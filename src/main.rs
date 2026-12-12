@@ -507,18 +507,25 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             let id = call["id"].as_str().unwrap_or_default();
             let (output, is_error) = match call["input"]["code"].as_str() {
                 _ if cancelled || !actions.is_empty() => ("Skipped because the user changed direction.".into(), true),
-                Some(code) if call["name"] == "code" && args.ask && !ui.approve(code) => {
-                    ("Permission denied by user.".into(), true)
-                }
-                Some(code) if call["name"] == "code" => {
-                    let o = py.run(code);
-                    (o.output, o.is_error)
-                }
+                Some(code) if call["name"] == "code" => match if args.ask { ui.approve(code) } else { Ok(true) } {
+                    Ok(true) => {
+                        let o = py.run(code);
+                        (o.output, o.is_error)
+                    }
+                    Ok(false) => ("Permission denied by user.".into(), true),
+                    Err(()) => {
+                        cancelled = true;
+                        ("Cancelled by user.".into(), true)
+                    }
+                },
                 Some(_) => (format!("unknown tool {}; the only tool is code", call["name"]), true),
                 None => ("missing string field `code`".to_string(), true),
             };
             let output = clip_output(output, &state_dir, &format!("turn{turn}-{i}.txt"));
             let output = if output.is_empty() { "(no output)".to_string() } else { output };
+            if args.rpc && args.ask {
+                ui::event(true, "tool_result", json!({"id":id,"output":output,"is_error":is_error}));
+            }
             results.push(json!({"type": "tool_result", "tool_use_id": id, "content": output, "is_error": is_error}));
         }
 

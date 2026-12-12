@@ -712,3 +712,36 @@ fn short_model_name_and_instruction_opt_out() {
     assert_eq!(req[0].1["model"], "gemini-flash-latest");
     assert!(!req[0].1.to_string().contains("must not leak"));
 }
+
+#[test]
+fn rpc_approval_is_bound_to_one_call_and_fails_closed_on_eof() {
+    use std::process::Stdio;
+    let (addr, _) = serve(vec![tool_use("t1", "print(1)"), tool_use("t2", "print(2)")]);
+    let mut child = agent(&tempdir(), &addr)
+        .args(["--rpc", "--ask"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut next = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+    writeln!(input, "{}", json!({"jsonrpc":"2.0","id":1,"method":"prompt","params":{"text":"test"}})).unwrap();
+    assert_eq!(next()["method"], "tool");
+    let first = next();
+    assert_eq!(first["method"], "approval");
+    let token = &first["params"]["token"];
+    let approve = json!({"jsonrpc":"2.0","id":2,"method":"approve","params":{"token":token,"allow":true}});
+    writeln!(input, "{approve}").unwrap();
+    assert_eq!(next()["result"], true);
+    assert_eq!(next()["params"]["output"].as_str().unwrap().trim(), "1");
+    assert_eq!(next()["method"], "tool");
+    let second = next();
+    assert_ne!(&second["params"]["token"], token);
+    writeln!(input, "{approve}").unwrap();
+    assert_eq!(next()["error"]["code"], -32602);
+    drop(input);
+    assert_eq!(next()["params"]["output"], "Cancelled by user.");
+    assert_eq!(next()["result"]["exit_reason"], "cancelled");
+    child.wait().unwrap();
+}
