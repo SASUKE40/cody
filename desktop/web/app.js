@@ -42,10 +42,14 @@ function theme(dark) {
 const system = matchMedia("(prefers-color-scheme: dark)");
 theme(stored("theme") ? stored("theme") === "dark" : system.matches);
 system.onchange = () => { if (!stored("theme")) theme(system.matches); };
+// Keep the window buttons and dialogs in the page's appearance.
+const native = source => call("SetTheme", source).catch(() => {});
+native(stored("theme") || "system");
 $("#theme").onclick = () => {
   const dark = !document.documentElement.classList.contains("dark");
   theme(dark);
   store("theme", dark ? "dark" : "light");
+  native(dark ? "dark" : "light");
 };
 
 function sidebar(open) {

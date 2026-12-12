@@ -13,6 +13,9 @@
   --warn: #c2383b;
   --dot: #cdd3e3;
   --code: #12151d;
+  --bar: 52px;
+  --left: var(--mygo-titlebar-inset-left, 0px);
+  --right: var(--mygo-titlebar-inset-right, 0px);
 }
 :root.dark {
   color-scheme: dark;
@@ -55,7 +58,7 @@ button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .primary:hover { background: color-mix(in srgb, var(--ink) 84%, var(--paper)); }
 
 aside { flex: none; width: 236px; padding: 0 12px; border-right: 1px solid var(--line); background: var(--rail); display: flex; flex-direction: column; }
-.brand { margin: 16px 10px 18px; font-size: 17px; font-weight: 650; letter-spacing: -.02em; gap: 8px; }
+.brand { height: var(--bar); margin: 0 0 6px; padding-left: max(10px, calc(var(--left) - 12px)); font-size: 17px; font-weight: 650; letter-spacing: -.02em; gap: 8px; }
 .brand img { width: 22px; height: 22px; }
 #new, .search { padding: 7px 10px; }
 #new { font-weight: 550; }
@@ -72,7 +75,10 @@ nav button[aria-current] { color: var(--ink); background: var(--soft); font-weig
 .bottom button:hover { color: var(--ink); }
 
 main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-header { padding: 12px 18px; flex: none; color: var(--sub); gap: 4px; }
+header { height: var(--bar); padding: 0 calc(14px + var(--right)) 0 14px; flex: none; color: var(--sub); gap: 4px; }
+aside[hidden] ~ main header { padding-left: calc(14px + var(--left)); }
+/* The page draws the title bar: these areas move the window. */
+.brand, header { --app-region: drag; user-select: none; -webkit-user-select: none; }
 #project { max-width: 58%; color: var(--ink); font-size: 13.5px; font-weight: 550; }
 #usage { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .column { width: min(720px, 88%); margin-inline: auto; }

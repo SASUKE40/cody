@@ -97,6 +97,21 @@ func (d *Desktop) Prompt(ctx context.Context, settings Settings, text string, ev
 	return d.prompt(ctx, settings, text, events.Send)
 }
 
+// titleBarHeight is the height of the page's header (--bar in web/style.css).
+const titleBarHeight = 52
+
+// SetTheme makes the window buttons and dialogs match the page: "light", "dark" or "system".
+func (d *Desktop) SetTheme(source string) {
+	switch source {
+	case "light":
+		mygo.Theme.SetSource(mygo.ThemeLight)
+	case "dark":
+		mygo.Theme.SetSource(mygo.ThemeDark)
+	default:
+		mygo.Theme.SetSource(mygo.ThemeSystem)
+	}
+}
+
 func main() {
 	exe, err := os.Executable()
 	if err != nil {
@@ -125,7 +140,13 @@ func main() {
 	mygo.SetFrontend(web)
 	mygo.Bind(d)
 	mygo.App.WhenReady(func() {
-		w := mygo.NewWindow(mygo.WindowOptions{Title: "Cody", URL: "/", Width: 1180, Height: 780, MinWidth: 720, MinHeight: 520, BackgroundColor: "#fcfbf7"})
+		// The page draws the title bar. The system keeps the window buttons, shadow and edges.
+		w := mygo.NewWindow(mygo.WindowOptions{
+			Title: "Cody", URL: "/", Width: 1180, Height: 780, MinWidth: 720, MinHeight: 520,
+			TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: titleBarHeight,
+			TrafficLightPosition: &mygo.Point{X: 18, Y: (titleBarHeight - 14) / 2},
+			BackgroundColor:      "light-dark(#fcfcfa, #0f1218)",
+		})
 		if runtime.GOOS == "darwin" {
 			_ = mygo.App.Dock.SetIcon(icon)
 		} else {
