@@ -4,7 +4,7 @@
 
 ## Run
 
-Download your platform's artifact from [Cody Desktop builds](https://github.com/SASUKE40/cody/actions/workflows/desktop.yml). Extract the archive. Keep the executables together. Install Python 3 on your PATH.
+Download the `cody-desktop` archive for your platform from [Releases](https://github.com/SASUKE40/cody/releases/latest). Extract the archive. Keep the executables together. Install Python 3 on your PATH.
 
 | Platform | Open | Requires |
 | --- | --- | --- |
@@ -12,7 +12,7 @@ Download your platform's artifact from [Cody Desktop builds](https://github.com/
 | Windows 10/11 | `cody-desktop.exe` | x64, [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) |
 | Linux | `./cody-desktop` | x64 or ARM64, GTK 4.14+, WebKitGTK 6.0 (`libwebkitgtk-6.0-4` on Ubuntu 24.04+) |
 
-Preview builds have no publisher certificate or Apple notarization. Your OS may warn or block launch.
+Desktop builds have no publisher certificate or Apple notarization. Your OS may warn or block launch.
 
 1. **Open project** or pass a folder to `cody-desktop`.
 2. Choose a [provider and model](../docs/reference.md#choose-a-model). Enter a key or use a preset's environment variable. Keys you type stay in memory. Custom endpoints require an explicit URL and use only the key you enter.
