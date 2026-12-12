@@ -28,6 +28,7 @@ type Desktop struct {
 
 type provider struct {
 	Name       string `json:"name"`
+	Login      string `json:"login"`
 	Key        string `json:"key"`
 	Model      string `json:"model"`
 	Configured bool   `json:"configured"`
@@ -157,4 +158,22 @@ func main() {
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// Login opens only the bundled engine, with a fixed sign-in operation.
+// The provider client owns the browser flow and its credential store.
+func (d *Desktop) Login(name string) error {
+	providers, err := d.Providers()
+	if err != nil {
+		return err
+	}
+	for _, p := range providers {
+		if p.Name == name && p.Login != "" {
+			if err := signInTerminal(d.binary, p.Name); err != nil {
+				return errors.New("Run " + p.Login + " in a terminal")
+			}
+			return nil
+		}
+	}
+	return errors.New("Choose an account provider")
 }

@@ -60,6 +60,9 @@ func (d *Desktop) start(s Settings) (*worker, error) {
 	if p.Name == "" {
 		return nil, errors.New("Choose a provider")
 	}
+	if p.Login != "" && (s.Key != "" || s.BaseURL != "") {
+		return nil, errors.New("Account providers use their own sign-in")
+	}
 	if s.Key == "" && !p.Optional && !p.Configured {
 		return nil, fmt.Errorf("Set %s or enter an API key", p.Key)
 	}

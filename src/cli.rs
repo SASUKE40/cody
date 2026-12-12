@@ -55,6 +55,8 @@ execution:
   --extension <path>    load trusted Python helpers at worker startup (repeatable)
 
 options:
+  --login <account>     sign in through chatgpt, claude, gemini or copilot
+  --subscription <name> use a signed-in account instead of an API key
   --providers           list providers, key names and default models
   --providers-json      machine-readable presets and credential availability
   --provider <name>     select a provider (or set CODY_PROVIDER)
@@ -107,6 +109,21 @@ pub fn parse_args() -> Result<Args, String> {
                 println!("cody {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
+            "--login" => {
+                if argv.len() != 2 {
+                    return Err("run --login by itself with an account name".into());
+                }
+                let account = crate::account::named(&val(&arg)?)?;
+                account.login()?;
+                println!("Run cody --provider {}", account.name);
+                std::process::exit(0);
+            }
+            "--subscription" => {
+                if a.provider.is_some() {
+                    return Err("choose one provider or subscription".into());
+                }
+                a.provider = Some(crate::account::named(&val(&arg)?)?.name.into());
+            }
             "--tui" => a.tui = true,
             "--interactive" => a.interactive = true,
             "--rpc" => {
@@ -134,6 +151,7 @@ pub fn parse_args() -> Result<Args, String> {
             "--no-agents" => a.no_agents = true,
             "--skill" => a.skills.push(val(&arg)?),
             "--extension" => a.extensions.push(val(&arg)?),
+            "--provider" if a.provider.is_some() => return Err("choose one provider or subscription".into()),
             "--provider" => a.provider = Some(val(&arg)?),
             "--model" => a.model = Some(val(&arg)?),
             "--base-url" => a.base_url = Some(val(&arg)?),
@@ -163,7 +181,7 @@ pub fn parse_args() -> Result<Args, String> {
         // when a task file contains text that looks like command-line flags.
         if !matches!(
             arg.as_str(),
-            "--tui" | "--resume" | "--session" | "--continue" | "--task-file" | "--provider" | "--model" | "--base-url"
+            "--tui" | "--resume" | "--session" | "--continue" | "--task-file" | "--subscription" | "--provider" | "--model" | "--base-url"
         ) {
             a.worker_args.extend_from_slice(&argv[start..argv.len() - it.len()]);
         }

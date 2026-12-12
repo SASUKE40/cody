@@ -35,7 +35,7 @@ cody --ask --provider gemini "Fix the failing test"   # GEMINI_API_KEY set
 cody --ask --model ollama/qwen3 "Explain this project" # Ollama with qwen3
 ```
 
-Run `cody` to [chat in the terminal](docs/reference.md#terminal). Type `/help` for shortcuts or `/model` to choose a provider.
+Run `cody` to [chat in the terminal](docs/reference.md#terminal). Type [`/login`](docs/reference.md#accounts) to use ChatGPT, Claude, Gemini or GitHub Copilot. `/help` shows shortcuts.
 
 ## Star history
 

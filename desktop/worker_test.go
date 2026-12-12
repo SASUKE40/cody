@@ -42,6 +42,20 @@ func TestDesktopConversation(t *testing.T) {
 		t.Fatalf("provider catalog: %v", err)
 	}
 
+	for _, name := range []string{"openai", "custom", "chatgpt --model foo", "../test"} {
+		if d.Login(name) == nil {
+			t.Fatal("unexpected sign-in command")
+		}
+	}
+	if !strings.Contains(string(encoded), "cody --login chatgpt") {
+		t.Fatal("missing account provider")
+	}
+	for _, settings := range []Settings{{Provider: "chatgpt", Key: "wrong"}, {Provider: "claude", BaseURL: "http://localhost"}} {
+		if _, err := d.start(settings); err == nil || !strings.Contains(err.Error(), "sign-in") {
+			t.Fatalf("account should reject keys and endpoint overrides: %v", err)
+		}
+	}
+
 	var count atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
