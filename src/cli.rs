@@ -5,6 +5,8 @@ use std::path::PathBuf;
 #[derive(Default)]
 pub struct Args {
     pub interactive: bool,
+    pub tui: bool,
+    pub worker_args: Vec<String>,
     pub rpc: bool,
     pub stream: bool,
     pub ask: bool,
@@ -33,7 +35,8 @@ pub struct Args {
 pub const USAGE: &str = "usage: cody [options] [task] | cody [options] --task-file <path>
 
 sessions:
-  --interactive         prompt for tasks and steer between actions (default without a task)
+  --tui                 full-screen conversation with approvals (default in a terminal)
+  --interactive         use the line prompt and steer between actions
   --continue            resume the most recent conversation
   --resume              choose a saved conversation
   --session <id>        resume by session ID or unique prefix
@@ -80,10 +83,12 @@ pub fn parse_args() -> Result<Args, String> {
         context_tokens: 64000,
         ..Args::default()
     };
-    let mut it = std::env::args().skip(1);
+    let argv: Vec<_> = std::env::args().skip(1).collect();
+    let mut it = argv.iter().cloned();
     let mut select = false;
     let mut task_parts = Vec::new();
     while let Some(arg) = it.next() {
+        let start = argv.len() - it.len() - 1;
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
             "-h" | "--help" => {
@@ -102,6 +107,7 @@ pub fn parse_args() -> Result<Args, String> {
                 println!("cody {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
+            "--tui" => a.tui = true,
             "--interactive" => a.interactive = true,
             "--rpc" => {
                 a.rpc = true;
@@ -148,7 +154,18 @@ pub fn parse_args() -> Result<Args, String> {
             }
             "--no-fallbacks" => a.fallbacks = false,
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
-            _ => task_parts.push(arg),
+            _ => {
+                task_parts.push(arg);
+                continue;
+            }
+        }
+        // Forward only parsed engine options. Prompts travel as RPC data, even
+        // when a task file contains text that looks like command-line flags.
+        if !matches!(
+            arg.as_str(),
+            "--tui" | "--resume" | "--session" | "--continue" | "--task-file" | "--provider" | "--model" | "--base-url"
+        ) {
+            a.worker_args.extend_from_slice(&argv[start..argv.len() - it.len()]);
         }
     }
     if !task_parts.is_empty() {
@@ -165,13 +182,23 @@ pub fn parse_args() -> Result<Args, String> {
     if a.rpc && (select || !a.task.is_empty()) {
         return Err("RPC requires prompt requests and cannot prompt for session selection".into());
     }
+    if a.tui && a.interactive {
+        return Err("choose one of --tui, --interactive or --rpc".into());
+    }
     if select {
         a.resume = Some(session::choose(&a.state_dir)?);
     }
     if a.task.trim().is_empty() {
         a.task.clear();
     }
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if a.tui && !terminal {
+        return Err("--tui requires an interactive terminal".into());
+    }
     if a.task.is_empty() && a.resume.is_none() {
+        if !a.interactive && terminal && std::env::var("TERM").as_deref() != Ok("dumb") {
+            a.tui = true;
+        }
         a.interactive = true;
     }
     if a.interactive && !a.rpc && std::io::stdin().is_terminal() {
