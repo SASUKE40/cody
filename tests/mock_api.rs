@@ -467,6 +467,75 @@ fn staged_handoffs_share_one_worker_and_account_for_every_turn() {
 }
 
 #[test]
+fn quoted_checks_can_be_composed_across_stages_and_run_explicitly() {
+    let (addr, seen) = serve(vec![
+        tool_use("inspect", "events = []\nblock = quote(\"events.append(value)\\nassert value == 42\")"),
+        final_reply(),
+        tool_use("implement", "check = splice(quote('if True:\\n    ...'), block)\nassert events == []"),
+        final_reply(),
+        tool_use("verify", "assert events == []\nvalue = 42\nexec(check)\nevents"),
+        final_reply(),
+    ]);
+    let state = tempdir();
+    let out = agent(&state, &addr).args(["--staged", "compose a check"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let requests = seen.lock().unwrap();
+    let tools = requests[0].1["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "code");
+    let description = tools[0]["description"].as_str().unwrap();
+    assert!(description.contains("quote(") && description.contains("splice("));
+    let result = tool_result_text(&requests[5].1);
+    assert!(result.contains("[42]\\n"), "{result}");
+    assert_eq!(stage_names(&read_run(&state, "summary")), ["inspect", "implement", "verify"]);
+}
+
+#[test]
+fn splicing_preserves_syntax_and_treats_unquoted_strings_as_data() {
+    let code = r#"
+template = quote('... * 2')
+term = splice(quote('... + 1'), 20)
+assert repr(term) == "quote('20 + 1')"
+assert eval(splice(template, term)) == 42
+assert eval(splice(template, 3)) == 6
+assert eval(splice(quote('... ** 2'), -3)) == 9
+assert eval(splice(quote('{...: ..., ...: ...}'), 'a', 1, 'b', 2)) == {'a': 1, 'b': 2}
+text = "'); raise AssertionError('oops') # ...\nλ"
+assert eval(splice(quote("('...', ...) # ..."), text)) == ('...', text)
+for literal in [b'bytes', 0.5, True, None]:
+    assert eval(splice(quote('...'), literal)) == literal
+partial = splice(quote("... + 1"), quote("... * 2"))
+assert eval(splice(partial, 3)) == 7
+print('composed')
+"#;
+    let (addr, seen) = serve(vec![tool_use("compose", code), final_reply()]);
+    let out = agent(&tempdir(), &addr).arg("compose").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let result = tool_result_text(&seen.lock().unwrap()[1].1);
+    assert!(result.contains(r#""content":"composed\n""#), "{result}");
+}
+
+#[test]
+fn invalid_quotes_and_splices_fail_without_running_fragments() {
+    let (addr, seen) = serve(vec![
+        tool_use("syntax", "quote('if:')"),
+        tool_use("count", "splice(quote('... + ...'), 1)"),
+        tool_use("block", "splice(quote('... + 1'), quote('x = 1'))"),
+        tool_use("type", "splice(quote('...'), object())"),
+        tool_use("recover", "assert 'x' not in globals()\neval(splice(quote('... + 1'), 41))"),
+        final_reply(),
+    ]);
+    let out = agent(&tempdir(), &addr).arg("compose").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let requests = seen.lock().unwrap();
+    for (i, error) in ["SyntaxError", "expected 2 splice arguments", "expected an expression", "TypeError"].iter().enumerate() {
+        let result = tool_result_text(&requests[i + 1].1);
+        assert!(result.contains(error) && result.contains(r#""is_error":true"#), "{result}");
+    }
+    assert!(tool_result_text(&requests[5].1).contains("42\\n"));
+}
+
+#[test]
 fn staged_verification_allows_one_repair_and_skips_intermediate_checks() {
     let (addr, seen) = serve(vec![final_reply(); 5]);
     let dir = tempdir();
@@ -667,7 +736,7 @@ assert os.path.isfile(context_path)
 assert not os.path.exists("/home/agent")
 assert socket.if_nameindex() == [(1,"lo")]
 try:
-    open("created","w").write("ok")
+    exec(splice(quote("open(..., 'w').write('ok')"), "created"))
     print("allowed")
 except PermissionError:
     print("protected")

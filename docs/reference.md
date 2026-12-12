@@ -96,6 +96,21 @@ Budgets and turn limits span all stages. Resuming unfinished work restores the c
 
 Open **Stage usage** in Desktop or read the terminal summary. Each visit, including a repair, has its own entry in `summary.json` under `stages` and in the Harbor trajectory under `final_metrics.extra.stages`. Elapsed time includes model calls, approvals and execution. JSON counters separate uncached input, cache reads, cache writes and output. Costs are estimates in USD and are `null` for unpriced models.
 
+### Quote and splice
+
+Inside `code`, use `quote` to keep Python for later and `splice` to fill each `...` in order. Both return source without running it. They work with or without `--staged`.
+
+```python
+actual = quote("read('version.txt').strip()")
+check = splice(quote("assert ... == ..."), actual, "1.0")
+print(check)  # assert read('version.txt').strip() == '1.0'
+exec(check)
+```
+
+Use `eval` for an expression. Only quote trusted code. Plain strings, bytes, integers, finite floats, booleans and `None` become literals. A standalone `...` can take a whole block of statements. Each splice fills only the original template, so an inserted quote can supply placeholders for the next splice.
+
+`splice` uses Python 3.9+ syntax trees. It preserves expression grouping and can change formatting or drop comments. Quotes live in the current interpreter and share its permissions.
+
 ### Limits
 
 ```sh

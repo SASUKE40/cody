@@ -145,7 +145,9 @@ fn tool_def(timeout: u64) -> Value {
         "description": format!(
     "Run persistent Python 3. Captures stdout, stderr and the last expression's repr. Timeout ({timeout}s) resets Python. \
     Use search(pattern, path='.', limit=10) for up to limit regex matches, read(path, start=1, end=None) for inclusive lines, \
-edit(path, old, new) for one exact replacement and shell(command, *, check=True, timeout=None) to print output and raise on failure.
+    edit(path, old, new) for one exact replacement and shell(command, *, check=True, timeout=None) to print output and raise on failure. \
+    quote(source) holds Python without running it. splice(quote('assert ... == ...'), quote('x + 1'), 42) fills ... with code or scalar literals. \
+Use standalone ... for statements. Run explicitly with exec or eval.
 
 Large or repeated results are abbreviated. Use context_path to inspect omitted text. This JSON file holds prior user and assistant messages \
     as content blocks. Outputs over {OUTPUT_LIMIT} characters include a file reference when saved. \
