@@ -8,6 +8,7 @@ homepage = "https://sasuke40.github.io/cody/"
 keywords = ["coding-agent", "cli", "llm", "ollama", "python"]
 
 [dependencies]
+getrandom = "0.2"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 ureq = { version = "3", default-features = false, features = ["json", "gzip", "rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

@@ -45,6 +45,16 @@ impl Preset {
     }
 }
 
+// Desktop uses the same presets as the CLI. Never return key values.
+pub fn catalog() -> serde_json::Value {
+    let presets: Vec<_> = PRESETS.iter().map(|p| {
+        let configured = var(&p.key()).is_some() || (p.name == "anthropic" && var("ANTHROPIC_AUTH_TOKEN").is_some());
+        serde_json::json!({"name": p.name, "model": p.model, "key": p.key(),
+                           "optional": p.key_optional(), "configured": configured})
+    }).collect();
+    serde_json::json!(presets)
+}
+
 pub fn list() {
     println!("{:<14} {:<28} DEFAULT MODEL", "PROVIDER", "API KEY");
     for p in PRESETS {

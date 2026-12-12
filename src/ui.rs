@@ -52,7 +52,7 @@ impl Ui {
         Self { interactive, rpc, input, stream, active_id: None }
     }
 
-    fn rpc_input(&mut self, line: &str, busy: bool) -> Option<String> {
+    fn request(line: &str) -> Option<Value> {
         let Ok(req) = serde_json::from_str::<Value>(line) else {
             error(Value::Null, -32700, "Parse error");
             return None;
@@ -62,6 +62,11 @@ impl Ui {
             error(Value::Null, -32600, "Invalid request");
             return None;
         }
+        Some(req)
+    }
+
+    fn rpc_input(&mut self, req: Value, busy: bool) -> Option<String> {
+        let id = req["id"].clone();
         let result = match req["method"].as_str().unwrap() {
             "status" => Ok(json!({"busy":busy})),
             "cancel" if busy => Ok(json!(true)),
@@ -101,7 +106,7 @@ impl Ui {
             }
             let line = self.input.as_ref()?.recv().ok()?;
             if self.rpc {
-                if let Some(text) = self.rpc_input(&line, false) {
+                if let Some(text) = Self::request(&line).and_then(|req| self.rpc_input(req, false)) {
                     return Some(text);
                 }
             } else {
@@ -120,7 +125,7 @@ impl Ui {
         if self.interactive {
             while let Ok(line) = self.input.as_ref().unwrap().try_recv() {
                 if self.rpc {
-                    if let Some(text) = self.rpc_input(&line, true) {
+                    if let Some(text) = Self::request(&line).and_then(|req| self.rpc_input(req, true)) {
                         if text.is_empty() {
                             return Err(());
                         }
@@ -136,10 +141,43 @@ impl Ui {
         Ok(notes)
     }
 
-    pub fn approve(&self, code: &str) -> bool {
+    pub fn approve(&mut self, code: &str) -> Result<bool, ()> {
+        if self.rpc {
+            // Bind the answer to this exact request, independent of model-supplied IDs.
+            let token = crate::atif::uuid4();
+            event(true, "approval", json!({"token":token,"code":code}));
+            loop {
+                let line = self.input.as_ref().unwrap().recv().map_err(|_| ())?;
+                let Some(msg) = Self::request(&line) else { continue };
+                match msg["method"].as_str() {
+                    Some("approve") => {
+                        if msg["params"]["token"] != token || !msg["params"]["allow"].is_boolean() {
+                            if let Some(id) = msg.get("id") {
+                                error(id.clone(), -32602, "Expected current approval token and boolean allow");
+                            }
+                            continue;
+                        }
+                        if let Some(id) = msg.get("id") {
+                            send(json!({"jsonrpc":"2.0","id":id,"result":true}));
+                        }
+                        return Ok(msg["params"]["allow"] == true);
+                    }
+                    Some("steer") => {
+                        if let Some(id) = msg.get("id") {
+                            error(id.clone(), -32001, "Resolve the pending approval or cancel");
+                        }
+                    }
+                    _ => {
+                        if self.rpc_input(msg, true).is_some() {
+                            return Err(());
+                        }
+                    }
+                }
+            }
+        }
         eprintln!("Run this Python code?\n{}", code.escape_debug());
         eprint!("Allow once [y/N] ");
-        self.input.as_ref().and_then(|rx| rx.recv().ok()).is_some_and(|v| matches!(v.trim(), "y" | "yes"))
+        Ok(self.input.as_ref().and_then(|rx| rx.recv().ok()).is_some_and(|v| matches!(v.trim(), "y" | "yes")))
     }
 
     pub fn fail(&mut self, why: &str) {

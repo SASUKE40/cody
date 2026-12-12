@@ -128,9 +128,11 @@ impl Session {
     }
 
     fn checkpoint(&self, interrupted: Option<String>) -> io::Result<()> {
-        use std::os::unix::fs::OpenOptionsExt;
         let tmp = self.file.with_extension(format!("{}.tmp", std::process::id()));
-        let f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        let mut options = fs::OpenOptions::new();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let f = options.write(true).create_new(true).open(&tmp)?;
         let mut out = self.metadata.clone();
         out["messages"] = json!(self.history);
         if let Some(s) = interrupted {
@@ -159,7 +161,7 @@ pub fn lock(state: &Path) -> Result<fs::File, String> {
             return Err(format!("refusing symlink in run state: {name}"));
         }
     }
-    let file = fs::OpenOptions::new().create(true).append(true).open(state.join("run.lock")).map_err(|e| e.to_string())?;
+    let file = fs::OpenOptions::new().create(true).read(true).append(true).open(state.join("run.lock")).map_err(|e| e.to_string())?;
     file.try_lock().map_err(|e| format!("cannot lock run state, use a separate --state-dir: {e}"))?;
     Ok(file)
 }

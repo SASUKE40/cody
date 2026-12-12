@@ -105,14 +105,7 @@ pub fn step_metrics(usage: &Value, cost: Option<f64>) -> Value {
 
 pub fn uuid4() -> String {
     let mut b = [0u8; 16];
-    let random = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b));
-    if random.is_err() {
-        // No /dev/urandom: derive from the clock and pid; uniqueness is all that matters here.
-        let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        b[..8].copy_from_slice(&(t as u64).to_le_bytes());
-        b[8..12].copy_from_slice(&std::process::id().to_le_bytes());
-        b[12..].copy_from_slice(&((t >> 64) as u32).to_le_bytes());
-    }
+    getrandom::getrandom(&mut b).expect("OS randomness unavailable");
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();

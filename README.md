@@ -7,7 +7,7 @@
 
 A Rust coding agent built around one persistent Python session.
 
-[Website](https://sasuke40.github.io/cody/) · [Docs](docs/reference.md) · [Build from source](docs/reference.md#build-from-source) · [Benchmarks](docs/reference.md#compare-cody-and-pi) · [TLA+ model](spec/README.md)
+[Website](https://sasuke40.github.io/cody/) · [Desktop](desktop/README.md) · [Docs](docs/reference.md) · [Build from source](docs/reference.md#build-from-source) · [Benchmarks](docs/reference.md#compare-cody-and-pi) · [TLA+ model](spec/README.md)
 
 ## Quick start
 

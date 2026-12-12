@@ -55,6 +55,7 @@ execution:
 
 options:
   --providers           list providers, key names and default models
+  --providers-json      machine-readable presets and credential availability
   --provider <name>     select a provider (or set CODY_PROVIDER)
   --model <id>          provider/model, bare ID or hosted preset (CODY_MODEL)
   --base-url <url>      custom Chat Completions API base including version (CODY_BASE_URL)
@@ -63,7 +64,7 @@ options:
   --max-turns <n>       stop after n turns (default: no limit)
   --code-timeout <s>    per-call timeout for the code tool (default 1800)
   --state-dir <dir>     where context.json, trajectory.json (ATIF), trajectory.jsonl and summary.json go (default .cody)
-  --python <bin>        Python interpreter (default python3)
+  --python <bin>        Python interpreter (python on Windows, python3 elsewhere)
   --no-fallbacks        disable Anthropic server-side refusal fallbacks
 
 examples:
@@ -76,7 +77,7 @@ pub fn parse_args() -> Result<Args, String> {
         effort: "high".into(),
         code_timeout: 1800,
         state_dir: PathBuf::from(".cody"),
-        python: "python3".into(),
+        python: if cfg!(windows) { "python" } else { "python3" }.into(),
         fallbacks: true,
         context_tokens: 64000,
         ..Args::default()
@@ -89,6 +90,10 @@ pub fn parse_args() -> Result<Args, String> {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!("{USAGE}");
+                std::process::exit(0);
+            }
+            "--providers-json" => {
+                println!("{}", provider::catalog());
                 std::process::exit(0);
             }
             "--providers" => {
@@ -158,8 +163,8 @@ pub fn parse_args() -> Result<Args, String> {
             "expected positive budgets and limits, context threshold 128..100000000 and a nonempty verification command".into()
         );
     }
-    if a.rpc && (a.ask || select || !a.task.is_empty()) {
-        return Err("RPC requires prompt requests and cannot prompt for approvals or selection".into());
+    if a.rpc && (select || !a.task.is_empty()) {
+        return Err("RPC requires prompt requests and cannot prompt for session selection".into());
     }
     if select {
         a.resume = Some(session::choose(&a.state_dir)?);
