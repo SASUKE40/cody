@@ -2,6 +2,21 @@
 //! the same content blocks, regardless of the provider.
 use serde_json::{Value, json};
 
+/// Only retry a validation error about the optional effort field.
+pub fn effort_rejected(error: &str) -> bool {
+    let Some(body) = error.strip_prefix("HTTP 400: ").or_else(|| error.strip_prefix("HTTP 422: ")) else {
+        return false;
+    };
+    let parsed = serde_json::from_str::<Value>(body).unwrap_or_default();
+    let err = &parsed["error"];
+    if let Some(param) = err["param"].as_str() {
+        return param == "reasoning_effort";
+    }
+    let message = err["message"].as_str().or_else(|| err.as_str()).unwrap_or(body).to_lowercase();
+    let rejected = ["unsupported", "not support", "unknown", "unrecognized", "not permitted", "not allowed", "invalid"];
+    message.contains("reasoning_effort") && rejected.iter().any(|s| message.contains(s))
+}
+
 pub fn tools(definitions: &Value) -> Vec<Value> {
     definitions
         .as_array()

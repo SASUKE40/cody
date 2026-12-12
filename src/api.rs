@@ -64,6 +64,19 @@ impl Client {
     ) -> Result<Value, String> {
         let model = &self.provider.model;
         let history = crate::preview::messages(history);
+        if self.provider.responses() {
+            let mut body = crate::responses::request(model, system, &history, tools);
+            if let Some(level) = effort {
+                body["reasoning"] = json!({"effort":level});
+            }
+            if let Some(limit) = max_tokens {
+                body["max_output_tokens"] = json!(limit);
+            }
+            if self.stream {
+                body["stream"] = json!(true);
+            }
+            return crate::responses::response(self.post(&body)?);
+        }
         if self.provider.anthropic() {
             let mut body = json!({
                 "model": model,
@@ -155,7 +168,7 @@ impl Client {
             {
                 return crate::stream::read(
                     std::io::BufReader::new(resp.body_mut().as_reader()),
-                    self.provider.anthropic(),
+                    &self.provider,
                     self.rpc,
                 );
             }

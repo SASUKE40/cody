@@ -104,11 +104,16 @@ impl Provider {
         self.name == "anthropic"
     }
 
+    pub fn responses(&self) -> bool {
+        self.url.ends_with("/responses")
+    }
+
     // Compatible servers can reject extra fields. Only opt in known models,
     // including their unprefixed IDs when routed through a custom gateway.
     pub fn supports_effort(&self) -> bool {
         let model = self.model.as_str();
         self.anthropic()
+            || self.responses()
             || (matches!(self.name, "gemini" | "custom")
                 && (matches!(model, "gemini-flash-latest" | "gemini-pro-latest")
                     || model.starts_with("gemini-3")
@@ -171,6 +176,7 @@ impl Provider {
         let path = match p.name {
             "anthropic" if base.ends_with("/v1") => "/messages",
             "anthropic" => "/v1/messages",
+            "openai" if model == "gpt-6.3-astra" => "/responses",
             _ => "/chat/completions",
         };
         let url = format!("{base}{path}");
