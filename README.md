@@ -4,7 +4,7 @@
 
 # Cody
 
-A Rust coding agent built around one persistent Python session.
+A coding agent with only one code tool.
 
 [![Latest release](https://img.shields.io/github/v/release/SASUKE40/cody?color=14171f&label=release)](https://github.com/SASUKE40/cody/releases/latest)
 [![GitHub stars](https://img.shields.io/github/stars/SASUKE40/cody?color=14171f&style=flat)](https://github.com/SASUKE40/cody/stargazers)
