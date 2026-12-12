@@ -14,7 +14,8 @@ fn append(target: &mut Value, delta: &Value) {
     }
 }
 
-pub fn read(reader: impl BufRead, anthropic: bool, rpc: bool) -> Result<Value, String> {
+pub fn read(reader: impl BufRead, provider: &crate::provider::Provider, rpc: bool) -> Result<Value, String> {
+    let anthropic = provider.anthropic();
     let mut response = json!({});
     let mut blocks = BTreeMap::<usize, Value>::new();
     let mut msg = json!({"role":"assistant"});
@@ -39,7 +40,19 @@ pub fn read(reader: impl BufRead, anthropic: bool, rpc: bool) -> Result<Value, S
         if !v["error"].is_null() {
             return Err(format!("stream error: {}", v["error"]["message"]));
         }
-        let piece = if anthropic {
+        let piece = if provider.responses() {
+            // Function argument deltas are provisional. Only consume the terminal response.
+            match v["type"].as_str() {
+                Some("response.output_text.delta") => v["delta"].as_str(),
+                Some("response.completed" | "response.incomplete" | "response.failed") => {
+                    response = v["response"].clone();
+                    complete = true;
+                    break;
+                }
+                Some("error") => return Err(format!("stream error: {}", v["message"])),
+                _ => None,
+            }
+        } else if anthropic {
             let i = v["index"].as_u64().unwrap_or(0) as usize;
             match v["type"].as_str().unwrap_or("") {
                 "message_start" => response = v["message"].clone(),
@@ -126,7 +139,11 @@ pub fn read(reader: impl BufRead, anthropic: bool, rpc: bool) -> Result<Value, S
     if !complete {
         return Err("incomplete stream, no calls executed".into());
     }
-    if anthropic {
+    if provider.responses() {
+        if !response.is_object() {
+            return Err("missing terminal response".into());
+        }
+    } else if anthropic {
         let cut = response["stop_reason"] == "max_tokens";
         if !response["stop_reason"].is_string() {
             return Err("missing stream stop reason".into());

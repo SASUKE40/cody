@@ -31,7 +31,8 @@ To reuse a choice, set `CODY_MODEL=provider/model` or set `CODY_PROVIDER` and op
 Run `cody --providers` for all presets and `cody --help` for options. Choose a model that supports function calls.
 
 - **Anthropic** uses the Messages API and supports server-side fallbacks. Existing `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` settings still work.
-- **Other providers** use OpenAI-compatible Chat Completions. Override a preset with its own base variable, such as `OPENAI_BASE_URL`. The selected provider's key goes to that endpoint. Use HTTPS for remote services.
+- **OpenAI** uses the Responses API for `openai/gpt-6.3-astra` so you can combine `--effort max` with the `code` tool. Use `--base-url` with the custom provider for a Chat Completions gateway.
+- **Other models and providers** use OpenAI-compatible Chat Completions. Override a preset with its own base variable, such as `OPENAI_BASE_URL`. The selected provider's key goes to that endpoint. Use HTTPS for remote services.
 - **Local servers** need a running Ollama or LM Studio instance with the requested model available. The default ports are 11434 and 1234 respectively. Keys are optional.
 - **Other protocols** can connect through a gateway such as LiteLLM. Set `CODY_BASE_URL` to its API base (including any version path), `CODY_MODEL` to the gateway's model ID, and optionally `CODY_API_KEY` for bearer auth. Cody appends `/chat/completions`. Configure upstream credentials at the gateway.
 
@@ -41,7 +42,7 @@ Cody reports token counts when supplied by the provider. For models without buil
 
 `--effort auto` starts low for short tasks. Longer prompts, more rounds and failed calls raise effort. Use `--effort low`, `medium` or `high` to pin a level. Some models also accept `xhigh` or `max`.
 
-Cody sets effort for Anthropic and selected Gemini and OpenAI models, including Gemini 4 Neon through a custom gateway. Other models keep their provider defaults. If a Chat Completions endpoint rejects automatic effort, Cody retries without the field and omits it for the rest of the run.
+Cody sets effort for Anthropic and selected Gemini and OpenAI models, including Gemini 4 Neon through a custom gateway. Other models keep their provider defaults. If a Chat Completions endpoint rejects `max` and lists `xhigh`, Cody retries with `xhigh`. Other effort rejections fall back to the provider default. Cody reports the change and keeps it for the rest of the run.
 
 ## Sessions and steering
 

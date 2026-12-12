@@ -1,4 +1,4 @@
-//! End-to-end test of the loop against scripted Messages and Chat Completions APIs.
+//! End-to-end test of the loop against scripted provider APIs.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -52,7 +52,11 @@ fn serve(responses: Vec<Value>) -> (String, Requests) {
             reader.read_exact(&mut body).unwrap();
             seen2.lock().unwrap().push((headers, serde_json::from_slice(&body).unwrap()));
             let response = responses.next().expect("unexpected extra request");
-            let status = if response["mock_status"] == 400 { "400 Bad Request" } else { "200 OK" };
+            let status = match response["mock_status"].as_u64() {
+                Some(400) => "400 Bad Request",
+                Some(422) => "422 Unprocessable Entity",
+                _ => "200 OK",
+            };
             let (kind, resp) = match response {
                 Value::String(data) => ("text/event-stream", data),
                 value => ("application/json", value.to_string()),
@@ -458,6 +462,108 @@ fn effort_adapts_to_task_size_and_respects_overrides() {
     for ((_, req), expected) in requests.iter().zip(["medium", "high", "low"]) {
         assert_eq!(req["output_config"]["effort"], expected);
     }
+}
+
+#[test]
+fn astra_uses_responses_for_max_effort_and_replays_code_results() {
+    let call = json!({"id":"resp_a","model":"gpt-6.3-astra","status":"completed","output":[
+        {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque"},
+        {"type":"function_call","status":"completed","call_id":"call_1","name":"code","arguments":"{\"code\":\"6*7\"}"}
+    ],"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":50,"cache_write_tokens":20},"output_tokens":10}});
+    let answer = json!({"id":"resp_b","model":"gpt-6.3-astra","status":"completed","output":[
+        {"type":"message","content":[{"type":"output_text","text":"42"}]}
+    ],"usage":{"input_tokens":10,"output_tokens":1}});
+    let stream = format!(
+        "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"42\"}}\n\ndata: {}\n\n",
+        json!({"type":"response.completed","response":answer})
+    );
+    let completed = json!({"type":"response.completed", "response":call});
+    let pending = json!({"type":"response.function_call_arguments.delta", "delta":"incomplete"});
+    let first = format!("data: {pending}\n\ndata: {completed}\n\n");
+    let (addr, seen) = serve(vec![Value::String(first), Value::String(stream)]);
+    let state = tempdir();
+    let out = cody(&state)
+        .env("OPENAI_API_KEY", "test")
+        .env("OPENAI_BASE_URL", format!("{addr}/v1"))
+        .args(["--model", "openai/gpt-6.3-astra", "--effort", "max", "--max-tokens", "600", "--stream", "compute"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for (headers, body) in requests.iter() {
+        assert!(headers.starts_with("post /v1/responses "));
+        assert_eq!(body["reasoning"]["effort"], "max");
+        assert!(body.get("reasoning_effort").is_none());
+        assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(body["tools"][0]["name"], "code");
+        assert_eq!(body["store"], false);
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["max_output_tokens"], 600);
+    }
+    let input = &requests[1].1["input"];
+    assert_eq!(input[1]["encrypted_content"], "opaque");
+    assert_eq!(input[2]["call_id"], "call_1");
+    assert_eq!(input[3], json!({"type":"function_call_output", "call_id":"call_1", "output":"42\n"}));
+    let summary: Value = serde_json::from_slice(&std::fs::read(format!("{state}/summary.json")).unwrap()).unwrap();
+    assert_eq!(summary["input_tokens"], 40);
+    assert_eq!(summary["cache_read_input_tokens"], 50);
+    assert_eq!(summary["cache_creation_input_tokens"], 20);
+    assert_eq!(summary["output_tokens"], 11);
+}
+
+#[test]
+fn incomplete_responses_never_execute_partial_tools() {
+    let partial = json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[
+        {"type":"function_call","call_id":"call_1","name":"code","arguments":"{\"code\":\"1+2\"}"}
+    ]});
+    let answer =
+        json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]});
+    let (addr, seen) = serve(vec![partial, answer]);
+    let out = cody(&tempdir())
+        .env("OPENAI_API_KEY", "test")
+        .env("OPENAI_BASE_URL", &addr)
+        .args(["--model", "openai/gpt-6.3-astra", "compute"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!seen.lock().unwrap()[1].1["input"].to_string().contains("function_call"));
+}
+
+#[test]
+fn rejected_max_uses_advertised_effort_and_handles_tool_restrictions() {
+    let rejected = json!({"mock_status":400,"error":{"type":"invalid_request_error","param":"reasoning_effort",
+        "code":"unsupported_value","message":"Unsupported value: 'reasoning_effort' does not support 'max' with this model. Supported values are: 'low', 'medium', 'high', and 'xhigh'."}});
+    let tools = json!({"mock_status":422,"error":{"message":"Function tools with reasoning_effort are not supported for this model"}});
+    let call =
+        chat(json!({"tool_calls":[{"id":"one","function":{"name":"code","arguments":{"code":"6*7"}}}]}), "tool_calls");
+    let (addr, seen) = serve(vec![rejected, call, tools, done()]);
+    let out = cody(&tempdir())
+        .args(["--base-url", &addr, "--model", "gemini-4-neon", "--effort", "max", "compute"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let req = seen.lock().unwrap();
+    assert_eq!(req.len(), 4);
+    assert_eq!(req[0].1["reasoning_effort"], "max");
+    assert_eq!(req[1].1["reasoning_effort"], "xhigh");
+    assert_eq!(req[2].1["reasoning_effort"], "xhigh");
+    assert!(req[3].1.get("reasoning_effort").is_none());
+    assert_eq!(req[0].1["messages"], req[1].1["messages"]);
+    assert_eq!(req[2].1["messages"], req[3].1["messages"]);
+    assert_eq!(req[3].1["messages"][3]["content"], "42\n");
+}
+
+#[test]
+fn unrelated_bad_request_is_not_an_effort_retry() {
+    let (addr, seen) = serve(vec![
+        json!({"mock_status":400,"error":{"param":"tools","message":"invalid tools, reasoning_effort accepted"}}),
+        done(),
+    ]);
+    let out = cody(&tempdir()).args(["--base-url", &addr, "--model", "gemini-4-neon", "compute"]).output().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
 #[test]

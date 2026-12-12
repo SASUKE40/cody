@@ -9,6 +9,7 @@ mod execution;
 mod preview;
 mod provider;
 mod python;
+mod responses;
 mod session;
 mod stream;
 mod ui;
@@ -343,19 +344,18 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             fixed => fixed,
         };
         let request = |level| client.create(&system, &session.history, &tools, args.max_tokens, level);
-        let mut response = request(effort);
-        if let Err(error) = &response
-            && !anthropic
-            && effort_mode == Some("auto")
-            && (error.starts_with("HTTP 400:") || error.starts_with("HTTP 422:"))
-            && error.contains("reasoning_effort")
-        {
-            // A gateway rejected the optional field. Retry without it once
-            // and use the server default for the rest of this session.
-            effort_mode = None;
-            effort = None;
-            response = request(None);
-        }
+        let response = loop {
+            let result = request(effort);
+            let Err(error) = &result else { break result };
+            let Some(level) = effort else { break result };
+            if anthropic || client.provider.responses() || !chat::effort_rejected(error) {
+                break result;
+            }
+            // Each retry strictly lowers the request. Keep the accepted setting on later turns.
+            effort = if level == "max" && error.contains("xhigh") { Some("xhigh") } else { None };
+            eprintln!("[cody] provider rejected effort {level}, retrying with {}", effort.unwrap_or("the provider default"));
+            effort_mode = effort;
+        };
         let resp = match response {
             Ok(r) => r,
             Err(e) => {
