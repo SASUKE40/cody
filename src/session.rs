@@ -102,7 +102,7 @@ impl Session {
             if !args.task.is_empty() {
                 context::note(&mut history, &args.task);
             }
-            (id, v["task"].as_str().ok_or("missing original task")?.to_string(), validate_history(&Value::Array(history))?)
+            (id, v["task"].as_str().ok_or("missing original task")?.to_string(), validate_history(&Value::Array(history), false)?)
         } else {
             (atif::uuid4(), args.task.clone(), Vec::new())
         };

@@ -117,10 +117,15 @@ print("had", len(msgs), "messages")
     assert!(headers.contains("anthropic-beta:"));
     let reqs: Vec<_> = requests.iter().map(|(_, body)| body).collect();
     assert_eq!(reqs.len(), 6);
-    for req in &reqs {
+    for (turn, req) in reqs.iter().enumerate() {
         assert_eq!(req["tools"].as_array().unwrap().len(), 1);
         assert_eq!(req["tools"][0]["name"], "code");
-        assert!(!req["messages"].to_string().contains("[turn "));
+        let last = tool_result_text(req);
+        assert_eq!(last.matches("[turn ").count(), usize::from(turn > 0));
+        if turn > 0 {
+            assert!(last.contains(&format!("[turn {turn} | context 1,160 tokens")), "{last}");
+            assert!(last.contains("tokens so far:") && last.contains("cost $") && last.contains("elapsed "));
+        }
     }
     assert_eq!(reqs[0]["model"], "claude-opus-5-5");
     assert_eq!(reqs[0]["thinking"]["block_binding"]["prefix_mismatch_behavior"], "drop_block");
@@ -153,6 +158,9 @@ print("had", len(msgs), "messages")
     let summary: Value = serde_json::from_str(&std::fs::read_to_string(format!("{state}/summary.json")).unwrap()).unwrap();
     assert_eq!(summary["exit_reason"], "done");
     assert_eq!(summary["turns"], 6);
+    let history: Value = serde_json::from_slice(&std::fs::read(format!("{state}/context.json")).unwrap()).unwrap();
+    assert_eq!(history[0]["content"], "SUMMARY: earlier work set x = 5");
+    assert_eq!(history.as_array().unwrap().last().unwrap()["content"][0]["text"], "All done.");
 
     // ATIF trajectory: system prompt, task, then one agent step per API call.
     let t: Value = serde_json::from_str(&std::fs::read_to_string(format!("{state}/trajectory.json")).unwrap()).unwrap();
@@ -270,7 +278,11 @@ fn chat_completions_tool_round_trip() {
     assert_eq!(m[2]["reasoning_content"], "plan");
     assert_eq!(m[3]["tool_call_id"], "first");
     assert_eq!(m[4], json!({"role":"tool", "tool_call_id":"second", "content":"42\n"}));
-    assert_eq!(m.as_array().unwrap().len(), 5);
+    assert_eq!(m.as_array().unwrap().len(), 6);
+    assert_eq!(m[5]["role"], "user");
+    let status = m[5]["content"].as_str().unwrap();
+    assert!(status.starts_with("[turn 1 | context 27 tokens") && status.contains("cost $?"), "{status}");
+    assert_eq!(m.to_string().matches("[turn ").count(), 1);
     let summary: Value = serde_json::from_str(&std::fs::read_to_string(format!("{state}/summary.json")).unwrap()).unwrap();
     assert_eq!(summary["input_tokens"], 16);
     assert_eq!(summary["cache_read_input_tokens"], 24);
@@ -320,7 +332,7 @@ fn cut_off_calls_never_run() {
     assert_eq!(m[2]["content"], "[cut off]");
     assert!(m[2].get("tool_calls").is_none());
     assert!(m[3]["content"].as_str().unwrap().contains("no tool call was run"));
-    assert!(!m[3]["content"].as_str().unwrap().contains("[turn "));
+    assert!(m[3]["content"].as_str().unwrap().contains("[turn 1 |"));
 }
 
 #[test]
@@ -515,6 +527,8 @@ fn astra_uses_responses_for_max_effort_and_replays_code_results() {
     assert_eq!(input[1]["encrypted_content"], "opaque");
     assert_eq!(input[2]["call_id"], "call_1");
     assert_eq!(input[3], json!({"type":"function_call_output", "call_id":"call_1", "output":"42\n"}));
+    assert_eq!(input[4]["role"], "user");
+    assert!(input[4]["content"].as_str().unwrap().starts_with("[turn 1 | context 110 tokens"));
     let summary: Value = serde_json::from_slice(&std::fs::read(format!("{state}/summary.json")).unwrap()).unwrap();
     assert_eq!(summary["input_tokens"], 40);
     assert_eq!(summary["cache_read_input_tokens"], 50);
@@ -618,12 +632,21 @@ except OSError as error:
     assert error.errno == 30
     print("protected")
 "#;
-        let (addr, seen) = serve(vec![tool_use("tool", code), final_reply()]);
+        let edit = r#"
+import json
+p = Path(context_path)
+history = json.loads(p.read_text())
+assert history[-1]["content"][-1]["text"].startswith("[turn 1 |")
+p.write_text(json.dumps([{"role":"user","content":"saved in sandbox"}]))
+"#;
+        let (addr, seen) = serve(vec![tool_use("tool", code), tool_use("edit", edit), final_reply()]);
         let out =
             agent(".cody", &addr).current_dir(&dir).env("PRIVATE_TEST_VALUE", "secret").args([mode, "check"]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        let text = tool_result_text(&seen.lock().unwrap()[1].1);
+        let requests = seen.lock().unwrap();
+        let text = tool_result_text(&requests[1].1);
         assert!(text.contains(if mode == "--readonly" { "protected" } else { "allowed" }), "{text}");
+        assert_eq!(requests[2].1["messages"][0]["content"], "saved in sandbox");
         assert_eq!(std::path::Path::new(&dir).join("created").exists(), mode == "--sandbox");
     }
 }
@@ -697,11 +720,33 @@ fn first_answer_finishes_and_records_neon_usage() {
 }
 
 #[test]
+fn rejected_context_edit_keeps_the_task_and_latest_results() {
+    let state = tempdir();
+    let bad_edit = "with open(context_path, 'w') as f: f.write('[]')\nprint('kept')";
+    let (addr, seen) = serve(vec![tool_use("first", bad_edit), final_reply()]);
+    let out = agent(&state, &addr).arg("original task").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let req = seen.lock().unwrap();
+    assert_eq!(req.len(), 2);
+    let messages = &req[1].1["messages"];
+    assert_eq!(messages[0]["content"][0]["text"], "original task");
+    assert_eq!(messages[2]["content"][0]["content"], "kept\n");
+    assert!(tool_result_text(&req[1].1).contains("context file rejected"));
+    assert!(tool_result_text(&req[1].1).contains("[turn 1 |"));
+    let saved: Value = serde_json::from_slice(&std::fs::read(format!("{state}/context.json")).unwrap()).unwrap();
+    assert_eq!(saved[0], messages[0]);
+    assert_eq!(saved[3]["role"], "assistant");
+}
+
+#[test]
 fn sessions_resume_without_replaying_commands() {
     let state = tempdir();
     let (addr, seen) = serve(vec![tool_use("first", "print('earlier result')"), final_reply(), final_reply()]);
     let out = agent(&state, &addr).args(["--max-turns", "1", "original task"]).output().unwrap();
     assert_eq!(out.status.code(), Some(3));
+    let saved: Value = serde_json::from_slice(&std::fs::read(format!("{state}/context.json")).unwrap()).unwrap();
+    assert_eq!(saved[2]["content"][0]["content"], "earlier result\n");
+    assert!(saved[2]["content"][1]["text"].as_str().unwrap().starts_with("[turn 1 |"));
     let summary: Value = serde_json::from_str(&std::fs::read_to_string(format!("{state}/summary.json")).unwrap()).unwrap();
     let id = summary["session_id"].as_str().unwrap();
     for args in [vec!["--continue"], vec!["--session", &id[..8], "followup"]] {
@@ -888,7 +933,8 @@ fn tool_start_for_interrupted_stream() -> Value {
 fn interactive_followup_retains_python_state() {
     use std::process::Stdio;
     let (addr, seen) = serve(vec![tool_use("one", "x=21"), final_reply(), tool_use("two", "print(2*x)"), final_reply()]);
-    let mut child = agent(&tempdir(), &addr).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let state = tempdir();
+    let mut child = agent(&state, &addr).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
     for prompt in ["remember this", "use it"] {
@@ -896,10 +942,22 @@ fn interactive_followup_retains_python_state() {
         let mut line = String::new();
         output.read_line(&mut line).unwrap();
         assert_eq!(line, "OK\n");
+        if prompt == "remember this" {
+            let path = format!("{state}/context.json");
+            let mut history: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(history[3]["role"], "assistant");
+            assert_eq!(history[3]["content"][0]["text"], "OK");
+            history[0]["content"] = json!("edited while idle");
+            std::fs::write(path, history.to_string()).unwrap();
+        }
     }
     writeln!(input, "/exit").unwrap();
     assert!(child.wait().unwrap().success());
-    assert!(tool_result_text(&seen.lock().unwrap()[3].1).contains("42\\n"));
+    let req = seen.lock().unwrap();
+    assert_eq!(req.len(), 4);
+    assert_eq!(req[2].1["messages"][0]["content"], "edited while idle");
+    assert!(tool_result_text(&req[2].1).contains("[turn 2 |"));
+    assert!(tool_result_text(&req[3].1).contains("42\\n"));
 }
 
 #[test]

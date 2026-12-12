@@ -16,9 +16,9 @@ The terminal chat looks for a newer [release](https://github.com/SASUKE40/cody/r
 
 - Cody sends the conversation to the model. Then it runs the tool calls and adds the results.
 - The only tool is `code`. The model writes Python directly. Imports, variables and functions persist between calls.
-- Cody keeps token counts, cost and timing in the run logs. The model sees results and actionable feedback.
+- The next request includes one status line with the turn number, context size, cumulative tokens, estimated cost when available, and elapsed time. Context size uses the last model call’s input and output tokens, including cached tokens.
 - A reply without a tool call finishes the task.
-- The model can edit `context.json`. Cody also compacts long conversations automatically.
+- Cody writes `context.json` after each turn. The model can edit it through `context_path` in Python. Cody checks the edits, appends the current calls and results, and uses the updated history on the next turn. Long conversations also compact automatically.
 
 ## Choose a model
 

@@ -29,7 +29,8 @@ This directory contains a TLA+ specification of Cody and TLC model-checking conf
 ### Safety invariants (`Cody.tla`)
 
 - `TypeOK` — type invariant over all state variables.
-- `MessagesAlwaysValid` — `messages` satisfies `ValidateHistory`, starts and ends with `"user"`, and matches every `tool_use` to a `tool_result` in the next `"user"` message, even after arbitrary edits, corruption, or deletion of `context.json`.
+- `MessagesAlwaysValid` — each request starts and ends with a user message and pairs tool calls with results. A successful run also saves the final assistant reply.
+- `ContextPublished` — `context.json` matches the conversation at every request and on exit. The model may edit it while tools run.
 - `ToolResultsMatchPendingCalls` — every completed `tool_result` matches its pending `tool_use` ID in order and has non-empty content (via the `"(no output)"` fallback).
 - `MaxTokensNeverRunsTools` — a `max_tokens` response strips cut-off `tool_use` blocks and never enters tool execution.
 - `PythonMemoryConsistency` — a stopped worker never holds live interpreter state (`pyProc = "stopped" => pyMem = "empty"`).

@@ -151,8 +151,8 @@ Init ==
     /\ exitReason = "none"
     /\ exitCode = -1
     /\ messages = <<UserMsg({})>>
-    /\ contextFile = CtxNone
-    /\ contextSnapshot = CtxNone
+    /\ contextFile = CtxJson(messages)
+    /\ contextSnapshot = contextFile
     /\ pendingCalls = <<>>
     /\ callIdx = 1
     /\ turnResults = <<>>
@@ -242,19 +242,24 @@ HandleRefusal ==
     /\ UNCHANGED <<turn, apiAttempt, messages, contextFile, contextSnapshot,
                    callIdx, turnResults, lastStopReason, apiSuccessCount>>
 
+\* Publish a completed turn. UserMsg abstracts text, including the status line.
+Publish(history) ==
+    /\ messages' = history
+    /\ contextFile' = CtxJson(history)
+    /\ contextSnapshot' = contextFile'
+
 \* `stop_reason == "max_tokens"` -> drop cut-off tool_use blocks, keep text, notify model,
 \* save ATIF, and continue loop (src/main.rs:404-420). Checked before `calls.is_empty()`.
 HandleMaxTokens ==
     /\ pc = "HandleResponse"
     /\ lastStopReason = "max_tokens"
     /\ pc' = "LoopCheck"
-    /\ messages' = AppendMaxTokensTurn(messages)
+    /\ Publish(AppendMaxTokensTurn(messages))
     /\ pendingCalls' = <<>>
     /\ atifSteps' = Append(atifSteps, "agent")
     /\ atifSaved' = TRUE
-    /\ UNCHANGED <<turn, apiAttempt, exitReason, exitCode, contextFile, contextSnapshot,
-                   callIdx, turnResults, lastStopReason, pyProc, pyMem,
-                   apiSuccessCount, atifHasFinal, summaryWritten>>
+    /\ UNCHANGED <<turn, apiAttempt, exitReason, exitCode, callIdx, turnResults,
+                   lastStopReason, pyProc, pyMem, apiSuccessCount, atifHasFinal, summaryWritten>>
 
 \* No `tool_use` blocks (and not refusal/max_tokens) -> task complete, exit 0 (src/main.rs:421-426).
 HandleEndTurn ==
@@ -262,20 +267,18 @@ HandleEndTurn ==
     /\ lastStopReason \notin {"refusal", "max_tokens"}
     /\ pendingCalls = <<>>
     /\ Finish("done", 0, Append(atifSteps, "agent"))
-    /\ UNCHANGED <<turn, apiAttempt, messages, contextFile, contextSnapshot,
-                   pendingCalls, callIdx, turnResults, lastStopReason, apiSuccessCount>>
+    /\ Publish(Append(messages, AssistantMsg({})))
+    /\ UNCHANGED <<turn, apiAttempt, pendingCalls, callIdx, turnResults, lastStopReason, apiSuccessCount>>
 
-\* Non-empty `tool_use` calls: snapshot `messages` to `context.json` and enter tool loop (src/main.rs:429-432).
+\* The tool loop starts with the history already published for this request.
 BeginToolCalls ==
     /\ pc = "HandleResponse"
     /\ lastStopReason \notin {"refusal", "max_tokens"}
     /\ Len(pendingCalls) > 0
     /\ pc' = "ExecTools"
-    /\ contextSnapshot' = CtxJson(messages)
-    /\ contextFile' = CtxJson(messages)
     /\ callIdx' = 1
     /\ turnResults' = <<>>
-    /\ UNCHANGED <<turn, apiAttempt, exitReason, exitCode, messages, pendingCalls,
+    /\ UNCHANGED <<turn, apiAttempt, exitReason, exitCode, messages, contextFile, contextSnapshot, pendingCalls,
                    lastStopReason, pyProc, pyMem,
                    apiSuccessCount, atifSteps, atifSaved, atifHasFinal, summaryWritten>>
 
@@ -361,15 +364,14 @@ FinalizeTurn ==
            callIds == {pendingCalls[i].id : i \in 1..Len(pendingCalls)}
            resultIds == {turnResults[i].toolUseId : i \in 1..Len(turnResults)}
        IN
-        /\ messages' = baseMessages \o <<AssistantMsg(callIds), UserMsg(resultIds)>>
+        /\ Publish(baseMessages \o <<AssistantMsg(callIds), UserMsg(resultIds)>>)
         /\ atifSteps' = Append(atifSteps, "agent")
         /\ atifSaved' = TRUE
         /\ pc' = "LoopCheck"
         /\ pendingCalls' = <<>>
         /\ turnResults' = <<>>
         /\ callIdx' = 1
-        /\ contextSnapshot' = CtxNone
-    /\ UNCHANGED <<turn, apiAttempt, exitReason, exitCode, contextFile,
+    /\ UNCHANGED <<turn, apiAttempt, exitReason, exitCode,
                    lastStopReason, pyProc, pyMem,
                    apiSuccessCount, atifHasFinal, summaryWritten>>
 
@@ -418,14 +420,20 @@ TypeOK ==
     /\ atifHasFinal \in BOOLEAN
     /\ summaryWritten \in BOOLEAN
 
-\* Conversation history is ALWAYS structurally valid (before every API call,
-\* after compaction or rejected compaction, after max_tokens, and on exit).
+\* Only an in-progress batch of tools can have unpublished edits.
+ContextPublished ==
+    /\ contextSnapshot = CtxJson(messages)
+    /\ (pc \notin {"ExecTools", "FinalizeTurn"} => contextFile = contextSnapshot)
+
+\* A final answer is saved without a trailing user message or another API call.
 MessagesAlwaysValid ==
-    /\ ValidateHistory(messages)
     /\ AllRolesValid(messages)
     /\ AllHaveContent(messages)
-    /\ StartsAndEndsWithUser(messages)
     /\ EveryToolUseMatched(messages)
+    /\ IF exitReason = "done"
+       THEN /\ messages[Len(messages)] = AssistantMsg({})
+            /\ ValidateHistory(SubSeq(messages, 1, Len(messages) - 1))
+       ELSE ValidateHistory(messages)
 
 \* During tool execution and turn finalization, every completed tool_result matches
 \* its corresponding pending tool_use ID and has non-empty content (via "(no output)").

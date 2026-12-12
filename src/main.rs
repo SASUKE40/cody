@@ -28,9 +28,9 @@ const SYSTEM_PROMPT: &str = "You are a coding agent. You run inside a minimal fr
 
 Your only tool is `code`, a persistent Python interpreter. Imports, variables, and functions persist across calls. Define helpers once and reuse them in later turns. A timeout resets Python.
 
-Manage your context with `code`. Before executing your calls, the framework writes the prior conversation to `context_path`. Edit this JSON file to remove, shorten, or reorganize earlier messages. Keep the task, user instructions, and useful results in view. Your edits take effect on the next turn.
+Manage your context with `code`. The framework writes your conversation to `context_path` after every turn. You can edit this JSON file to remove, shorten, or reorganize earlier messages. The framework uses your edited history on the next turn.
 
-After each turn, the framework records one line in the trajectory with the turn number, current context size, tokens and estimated cost so far, and elapsed time. When the task is done and verified, reply without calling a tool. That reply ends the task, so say what you produced and where.";
+After each turn, the framework appends one line with the turn number, current context size, tokens and estimated cost so far, and elapsed time. When you consider the task done, reply without calling a tool. That reply ends the task, so say what you produced and where.";
 
 const OUTPUT_LIMIT: usize = 50_000;
 const OUTPUT_KEEP: usize = 20_000;
@@ -167,8 +167,8 @@ Large or repeated results are abbreviated. Use context_path to inspect omitted t
     })
 }
 
-/// Check a model-edited history before adopting it.
-fn validate_history(v: &Value) -> Result<Vec<Value>, String> {
+/// Between chat prompts the last message can be a completed assistant reply.
+fn validate_history(v: &Value, after_reply: bool) -> Result<Vec<Value>, String> {
     let msgs = v.as_array().ok_or("not a JSON array")?;
     if msgs.is_empty() {
         return Err("empty array".into());
@@ -201,8 +201,14 @@ fn validate_history(v: &Value) -> Result<Vec<Value>, String> {
                 blocks.iter().filter(|b| b["type"] == "tool_use").filter_map(|b| b["id"].as_str().map(String::from)).collect();
         }
     }
-    if msgs[0]["role"] != "user" || msgs[msgs.len() - 1]["role"] != "user" {
-        return Err("must start and end with a user message".into());
+    if !pending.is_empty() {
+        return Err(format!("tool_use {} has no tool_result", pending.join(", ")));
+    }
+    if msgs[0]["role"] != "user" {
+        return Err("must start with a user message".into());
+    }
+    if !after_reply && msgs[msgs.len() - 1]["role"] != "user" {
+        return Err("must end with a user message".into());
     }
     Ok(msgs.clone())
 }
@@ -302,7 +308,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
     let (run_dir, _lock) = session::lock(&state_dir, args.interactive || args.rpc)?;
     let context_path = run_dir.join("context.json");
     let trajectory = run_dir.join("trajectory.jsonl");
-    std::fs::write(&context_path, serde_json::to_vec(&session.history).unwrap()).map_err(|e| e.to_string())?;
+    let mut snapshot = context::write(&context_path, &session.history)?;
     let execution =
         execution::Execution { mode: args.mode, python: args.python, state: state_dir, context: context_path.clone(), extensions };
     execution.check()?;
@@ -356,8 +362,13 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
     let threshold = args.context_tokens * 3;
     let mut actions = Vec::new();
     loop {
-        if context::compact(&mut session.history, &session.task, threshold, false) {
+        let compacted = context::compact(&mut session.history, &session.task, threshold, false);
+        if compacted {
             append_jsonl(&trajectory, &json!({"type":"auto_compact","turn":turn}));
+        }
+        // Publish the completed turn before the next request, even at the turn limit.
+        if turn > 0 || compacted {
+            snapshot = context::write(&context_path, &session.history)?;
         }
         session.save().map_err(|e| format!("checkpoint: {e}"))?;
         if args.max_turns.is_some_and(|m| turn >= m) {
@@ -440,7 +451,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         if !text.is_empty() && !args.stream && !args.rpc && content.iter().any(|b| b["type"] == "tool_use") {
             eprintln!("[cody] turn {turn}: {text}");
         }
-        let status = status_line(turn, &totals, price.is_some(), start);
+        let status = status_line(turn, &totals, priced, start);
         let thinking: Vec<&str> = content
             .iter()
             .filter(|b| b["type"] == "thinking")
@@ -493,6 +504,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             let note = "Your last reply hit the output token limit and was cut off; no tool call was run.";
             session.history.push(json!({"role": "assistant", "content": kept}));
             context::note(&mut session.history, note);
+            context::note(&mut session.history, &status);
             step["observation"] = json!({"results": [{"content": note}]});
             atif.push("agent", step);
             atif.set_totals(&totals.atif(priced), json!({"turns": turn}));
@@ -508,6 +520,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         }
         if !actions.is_empty() {
             append_jsonl(&trajectory, &json!({"type":"steered","turn":turn,"notes":actions}));
+            context::note(&mut session.history, &status);
             for note in actions.drain(..) {
                 context::note(&mut session.history, &note);
                 atif.push("user", json!({"message":note}));
@@ -521,6 +534,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
                 return Ok(1);
             }
             session.history.push(json!({"role":"assistant","content":content}));
+            snapshot = context::write(&context_path, &session.history)?;
             session.save().map_err(|e| e.to_string())?;
             atif.push("agent", step);
             finish(ui, &mut atif, "done", turn, &totals, &text);
@@ -530,16 +544,18 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             let Some(next) = ui.prompt() else {
                 return Ok(0);
             };
+            match context::edited(&context_path, &snapshot, true) {
+                Ok(Some(history)) => session.history = history,
+                Ok(None) => {}
+                Err(e) => eprintln!("[cody] context file rejected, history unchanged: {e}"),
+            }
+            context::note(&mut session.history, &status);
             context::note(&mut session.history, &next);
             atif.push("user", json!({"message":next}));
             context::attach(&mut session.history, std::mem::take(&mut ui.images));
             workload = Workload::new(&next);
             continue;
         }
-
-        // Expose the history before this turn to Python so the model can rewrite (compact) it.
-        let snapshot = serde_json::to_string(&session.history).unwrap();
-        std::fs::write(&context_path, &snapshot).map_err(|e| e.to_string())?;
 
         // A killed process cannot know how far a command got. Mark the
         // previous checkpoint as uncertain before executing side effects.
@@ -585,24 +601,17 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         if !notes.is_empty() {
             append_jsonl(&trajectory, &json!({"type":"steered","turn":turn,"notes":notes}));
         }
-        match std::fs::read_to_string(&context_path) {
-            Ok(after) if after != snapshot => {
-                match serde_json::from_str::<Value>(&after).map_err(|e| e.to_string()).and_then(|v| validate_history(&v)) {
-                    Ok(new_history) => {
-                        append_jsonl(
-                            &trajectory,
-                            &json!({"type": "context_replaced", "turn": turn, "messages_before": session.history.len(), "messages_after": new_history.len()}),
-                        );
-                        step["extra"]["context_replaced"] =
-                            json!({"messages_before": session.history.len(), "messages_after": new_history.len()});
-                        session.history = new_history;
-                        notes.push(format!("[context replaced from {}]", context_path.display()));
-                    }
-                    Err(e) => notes.push(format!("[context file rejected, history unchanged: {e}]")),
-                }
+        match context::edited(&context_path, &snapshot, false) {
+            Ok(Some(history)) => {
+                let before = session.history.len();
+                let after = history.len();
+                append_jsonl(&trajectory, &json!({"type":"context_replaced","turn":turn,"messages_before":before,"messages_after":after}));
+                step["extra"]["context_replaced"] = json!({"messages_before":before,"messages_after":after});
+                session.history = history;
+                notes.push(format!("[context replaced from {}]", context_path.display()));
             }
-            Ok(_) => {}
-            Err(e) => notes.push(format!("[context file unreadable, history unchanged: {e}]")),
+            Ok(None) => {}
+            Err(e) => notes.push(format!("[context file rejected, history unchanged: {e}]")),
         }
 
         workload.rounds += 1;
@@ -623,6 +632,9 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             .map(|r| json!({"source_call_id": r["tool_use_id"], "content": r["content"], "extra": {"is_error": r["is_error"]}}))
             .collect();
         observed.extend(notes.iter().map(|n| json!({"content": n})));
+        // Include time spent running the entire batch of calls.
+        let status = status_line(turn, &totals, priced, start);
+        step["extra"]["status"] = json!(status);
         step["observation"] = json!({"results": observed});
         atif.push("agent", step);
         atif.set_totals(&totals.atif(priced), json!({"turns": turn}));
@@ -635,7 +647,9 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         }
         session.history.push(json!({"role": "user", "content": user_content}));
         context::attach(&mut session.history, std::mem::take(&mut ui.images));
+        context::note(&mut session.history, &status);
         if cancelled {
+            context::write(&context_path, &session.history)?;
             session.save().map_err(|e| e.to_string())?;
             finish(ui, &mut atif, "cancelled", turn, &totals, "");
             return Ok(130);

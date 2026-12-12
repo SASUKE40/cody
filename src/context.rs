@@ -4,6 +4,28 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 
+/// Update the existing file in place so the Python sandbox's bind mount stays live.
+pub fn write(path: &Path, history: &[Value]) -> Result<String, String> {
+    if path.is_symlink() {
+        return Err("refusing symlink in run state: context.json".into());
+    }
+    let snapshot = serde_json::to_string(history).map_err(|e| e.to_string())?;
+    fs::write(path, &snapshot).map_err(|e| format!("context.json: {e}"))?;
+    Ok(snapshot)
+}
+
+pub fn edited(path: &Path, snapshot: &str, after_reply: bool) -> Result<Option<Vec<Value>>, String> {
+    if path.is_symlink() {
+        return Err("refusing symlink in run state: context.json".into());
+    }
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    if text == snapshot {
+        return Ok(None);
+    }
+    let messages = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    crate::validate_history(&messages, after_reply).map(Some)
+}
+
 pub fn instructions(agents: bool, skills: &[String], extensions: &[String]) -> Result<String, String> {
     let mut system = String::from(crate::SYSTEM_PROMPT);
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
