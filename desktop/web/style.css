@@ -100,6 +100,13 @@ textarea::placeholder { color: var(--muted); }
 .user, .answer { white-space: pre-wrap; font-size: 15px; line-height: 1.65; }
 .user { background: var(--soft); border-radius: 15px 15px 3px 15px; margin: 22px 0 22px auto; padding: 10px 16px; max-width: 84%; width: fit-content; }
 .answer { margin: 16px 0; padding-left: 40px; background: url(icon.png) left top / 26px auto no-repeat; }
+.answer { min-height: 26px; }
+.answer :is(p, ul, ol, h3) { margin: 0 0 10px; }
+.answer > :last-child { margin-bottom: 0; }
+.answer :is(ul, ol) { padding-left: 22px; white-space: normal; }
+.answer li { white-space: pre-wrap; margin-bottom: 4px; }
+.answer h3 { font-size: 16px; line-height: 1.4; margin-top: 18px; }
+.answer h3:first-child { margin-top: 2px; }
 pre, code { font: 13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
 code { padding: 1px 4px; background: var(--hover); border-radius: 4px; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 15px; margin: 8px 0; border-radius: 9px; background: #141a2b; color: #edf1ff; }

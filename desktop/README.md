@@ -16,7 +16,7 @@ Preview builds have no publisher certificate or Apple notarization. Your OS may 
 
 1. **Open project** or pass a folder to `cody-desktop`.
 2. Choose a [provider and model](../docs/reference.md#choose-a-model). Enter a key or use a preset's environment variable. Keys you type stay in memory. Custom endpoints require an explicit URL and use only the key you enter.
-3. Send a task with Enter. Use Shift+Enter for a newline.
+3. Send a task with Enter. Use Shift+Enter for a newline. While Cody works, send a note to change its direction. Press Esc to stop the task.
 
 **Review each Python call.** Approved code runs with your permissions. Use an isolated workspace. Stop takes effect at the next action boundary. Reopening a project chat restores messages from `.cody` with a fresh interpreter.
 

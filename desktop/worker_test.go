@@ -186,3 +186,93 @@ func TestSessionPolicy(t *testing.T) {
 		t.Fatal("accepted path")
 	}
 }
+
+// Steering notes reach the engine between actions, never during an approval.
+func TestDesktopSteer(t *testing.T) {
+	bin := os.Getenv("CODY_TEST_BIN")
+	if bin == "" {
+		bin = filepath.Join("..", "target", "debug", "cody")
+		if runtime.GOOS == "windows" {
+			bin += ".exe"
+		}
+		if _, err := os.Stat(bin); err != nil {
+			t.Skip("build the Rust engine with cargo build first")
+		}
+	}
+	bin, err := filepath.Abs(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &Desktop{binary: bin, folder: t.TempDir()}
+	defer d.shutdown()
+	var count atomic.Int32
+	var noteID atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Messages json.RawMessage }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		n := count.Add(1)
+		msg := map[string]any{"role": "assistant", "content": "Finished."}
+		reason := "stop"
+		switch n {
+		case 1:
+			args, _ := json.Marshal(map[string]string{"code": "print(1)"})
+			reason = "tool_calls"
+			msg["content"] = nil
+			msg["tool_calls"] = []any{map[string]any{"id": "call1", "type": "function",
+				"function": map[string]string{"name": "code", "arguments": string(args)}}}
+		case 2:
+			id, err := d.Steer("use tabs")
+			if err != nil || id < 2 {
+				t.Errorf("steer: %d, %v", id, err)
+			}
+			noteID.Store(int32(id))
+		case 3:
+			if !strings.Contains(string(body.Messages), "use tabs") {
+				t.Error("steering note missing")
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": msg, "finish_reason": reason}},
+			"usage":   map[string]int{"prompt_tokens": 10, "completion_tokens": 3},
+		})
+	}))
+	defer server.Close()
+	settings := Settings{Provider: "custom", BaseURL: server.URL + "/v1", Model: "local/test", Key: "test-key"}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	accepted := 0
+	result, err := d.prompt(ctx, settings, "task", func(line string) error {
+		var event struct {
+			Method string
+			Params struct {
+				Token    string
+				ID       any
+				Accepted bool
+			}
+		}
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			return err
+		}
+		switch event.Method {
+		case "approval":
+			if _, err := d.Steer("too early"); err == nil {
+				return errors.New("steer accepted during approval")
+			}
+			return d.Approve(event.Params.Token, true)
+		case "steer":
+			if event.Params.Accepted && event.Params.ID == float64(noteID.Load()) {
+				accepted++
+			}
+		}
+		return nil
+	})
+	if err != nil || result.Reason != "done" || accepted != 1 || count.Load() != 3 {
+		t.Fatalf("result %+v, %v, accepted %d, requests %d", result, err, accepted, count.Load())
+	}
+	if _, err := d.Steer("late"); err == nil {
+		t.Fatal("steer accepted without a task")
+	}
+}

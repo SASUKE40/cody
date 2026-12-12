@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -35,6 +36,9 @@ type worker struct {
 	cmd     *exec.Cmd
 	in      io.WriteCloser
 	replies *bufio.Scanner
+	// The engine rejects steering while it waits for an approval.
+	approving atomic.Bool
+	notes     int
 }
 
 // Never take executable names, additional flags, or environment variable names
@@ -99,14 +103,19 @@ func (d *Desktop) start(s Settings) (*worker, error) {
 	}
 	scan := bufio.NewScanner(out)
 	scan.Buffer(nil, 32<<20)
-	return &worker{cmd, in, scan}, nil
+	return &worker{cmd: cmd, in: in, replies: scan}, nil
 }
 
+// The prompt has ID 1. Steering notes have IDs from 2, so the page can tell
+// which notes the engine accepted.
 func (w *worker) send(method string, params any) error {
 	req := map[string]any{"jsonrpc": "2.0", "method": method, "params": params}
-	// Only the prompt expects a reply. The engine handles one prompt at a time.
-	if method == "prompt" {
+	switch method {
+	case "prompt":
 		req["id"] = 1
+	case "steer":
+		w.notes++
+		req["id"] = w.notes + 1
 	}
 	return json.NewEncoder(w.in).Encode(req)
 }
@@ -114,8 +123,9 @@ func (w *worker) send(method string, params any) error {
 func (w *worker) read(events func(string) error) (Summary, error) {
 	for w.replies.Scan() {
 		var msg struct {
-			Method string   `json:"method"`
-			Result *Summary `json:"result"`
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Result json.RawMessage `json:"result"`
 			Error  *struct {
 				Message string `json:"message"`
 			} `json:"error"`
@@ -123,16 +133,27 @@ func (w *worker) read(events func(string) error) (Summary, error) {
 		if err := json.Unmarshal(w.replies.Bytes(), &msg); err != nil {
 			return Summary{}, err
 		}
-		if msg.Error != nil {
-			return Summary{}, errors.New(msg.Error.Message)
-		}
-		if msg.Result != nil {
-			return *msg.Result, nil
-		}
-		if msg.Method != "" {
+		var id int
+		_ = json.Unmarshal(msg.ID, &id)
+		switch {
+		case msg.Method != "":
+			if msg.Method == "approval" {
+				w.approving.Store(true)
+			}
 			if err := events(w.replies.Text()); err != nil {
 				return Summary{}, err
 			}
+		case id > 1:
+			note, _ := json.Marshal(map[string]any{"method": "steer", "params": map[string]any{"id": id, "accepted": msg.Error == nil}})
+			if err := events(string(note)); err != nil {
+				return Summary{}, err
+			}
+		case msg.Error != nil:
+			return Summary{}, errors.New(msg.Error.Message)
+		case msg.Result != nil:
+			var result Summary
+			err := json.Unmarshal(msg.Result, &result)
+			return result, err
 		}
 	}
 	if err := w.replies.Err(); err != nil {
@@ -200,7 +221,28 @@ func (d *Desktop) Approve(token string, allow bool) error {
 	if d.agent == nil || !d.busy {
 		return errors.New("No active task")
 	}
+	d.agent.approving.Store(false)
 	return d.agent.send("approve", map[string]any{"token": token, "allow": allow})
+}
+
+// Steer adds a note to the active task. The engine reads it at the next action
+// boundary. The result is the note's ID, which a later "steer" event confirms.
+func (d *Desktop) Steer(text string) (int, error) {
+	if strings.TrimSpace(text) == "" {
+		return 0, errors.New("Enter a note")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.agent == nil || !d.busy {
+		return 0, errors.New("No active task")
+	}
+	if d.agent.approving.Load() {
+		return 0, errors.New("Allow or deny the Python call first")
+	}
+	if err := d.agent.send("steer", map[string]string{"text": text}); err != nil {
+		return 0, err
+	}
+	return d.agent.notes + 1, nil
 }
 
 func (d *Desktop) Cancel() error {
