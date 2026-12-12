@@ -26,7 +26,9 @@ impl Worker {
         let warnings = tx.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(err).lines().map_while(Result::ok) {
-                if line.starts_with("cody:") || line.starts_with("[cody] retry") || line.starts_with("[cody] provider") {
+                // A failed request comes back with the prompt's result.
+                let notice = line.starts_with("cody:") && !line.starts_with("cody: API error:");
+                if notice || line.starts_with("[cody] retry") || line.starts_with("[cody] provider") {
                     let _ = warnings.send(json!({"warning":line}));
                 }
             }

@@ -1,4 +1,5 @@
 //! A full-screen client of the same single-tool engine as the line prompt.
+mod menu;
 mod view;
 mod worker;
 
@@ -10,7 +11,12 @@ use crossterm::{
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use serde_json::{Value, json};
-use std::{io, sync::mpsc::TryRecvError, time::Duration};
+use std::{
+    collections::HashMap,
+    io,
+    sync::mpsc::{self, Receiver, TryRecvError},
+    time::Duration,
+};
 use worker::Worker;
 
 struct Screen;
@@ -53,6 +59,31 @@ impl Editor {
         self.back = 0;
         self.text.drain(..).collect()
     }
+
+    fn set(&mut self, text: &str) {
+        self.text = text.chars().collect();
+        self.cursor = self.text.len();
+        self.back = 0;
+    }
+}
+
+// The commands and keys, in two aligned columns.
+fn help() -> String {
+    let keys = [
+        ("Enter", "Send, or steer a running task"),
+        ("Alt+Enter", "New line"),
+        ("↑ ↓", "Earlier and later messages"),
+        ("PgUp PgDn", "Scroll"),
+        ("Esc", "Cancel at the next action, or clear the draft"),
+        ("Ctrl+C", "Quit"),
+    ];
+    let commands = menu::COMMANDS.iter().map(|(name, argument, about)| (format!("/{name} {argument}"), *about));
+    let rows: Vec<(String, &str)> = commands.chain(keys.map(|(key, about)| (key.to_owned(), about))).collect();
+    let wide = rows.iter().map(|(name, _)| name.trim_end().chars().count()).max().unwrap_or(0);
+    let line = |(name, about): &(String, &str)| format!("{:<wide$}   {about}", name.trim_end());
+    let (commands, keys) = rows.split_at(menu::COMMANDS.len());
+    let lines: Vec<String> = commands.iter().map(line).chain([String::new()]).chain(keys.iter().map(line)).collect();
+    lines.join("\n")
 }
 
 // Terminals paste dropped files as shell-escaped paths.
@@ -87,6 +118,15 @@ struct App {
     status: String,
     scroll: usize,
     directory: String,
+    /// The chosen row of the command menu.
+    pick: usize,
+    /// The models each provider has named, and the provider being asked.
+    listed: HashMap<String, Vec<String>>,
+    listing: Option<(String, Receiver<Vec<String>>)>,
+    /// The accounts that are signed in, once their clients have answered.
+    ready: Vec<&'static str>,
+    checking: Option<Receiver<Vec<&'static str>>>,
+    checked: bool,
 }
 
 impl App {
@@ -109,8 +149,53 @@ impl App {
         Ok(())
     }
 
+    // The engine reports a failure on stderr and in its reply. Show it once, as the error.
     fn push(&mut self, role: &'static str, text: impl Into<String>) {
-        self.messages.push((role, text.into()));
+        let text = text.into();
+        let same = |notice: &str, error: &str| notice.strip_prefix("cody: ").is_some_and(|said| said == error);
+        match (self.messages.last(), role) {
+            (Some(("Error", error)), "Notice") if same(&text, error) => return,
+            (Some(("Notice", notice)), "Error") if same(notice, &text) => {
+                self.messages.pop();
+            }
+            _ => {}
+        }
+        self.messages.push((role, text));
+    }
+
+    /// What the draft can become, while it is a command.
+    fn menu(&self) -> Vec<menu::Choice> {
+        if self.pending.is_some() {
+            return Vec::new();
+        }
+        menu::choices(&self.editor.text.iter().collect::<String>(), &self.listed, &self.ready)
+    }
+
+    // Ask the provider named in `/model provider/` for its models, once. The
+    // clients say who is signed in the first time a model is chosen.
+    fn list(&mut self) {
+        let draft: String = self.editor.text.iter().collect();
+        if draft.starts_with("/model") && !self.checked {
+            self.checked = true;
+            let (tx, checking) = mpsc::channel();
+            std::thread::spawn(move || tx.send(crate::account::ready()));
+            self.checking = Some(checking);
+        }
+        let Some((name, _)) = draft.strip_prefix("/model ").and_then(|rest| rest.trim_start().split_once('/')) else {
+            return;
+        };
+        let asked = self.listing.as_ref().is_some_and(|(asking, _)| asking == name);
+        if asked || self.listed.contains_key(name) || menu::preset(name).is_none() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let provider = name.to_owned();
+        std::thread::spawn(move || {
+            let models = crate::models::list(Some(provider), None).unwrap_or_default();
+            let ids = models.as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_owned));
+            let _ = tx.send(ids.collect());
+        });
+        self.listing = Some((name.to_owned(), rx));
     }
 
     fn submit(&mut self, text: String, commands: bool) -> io::Result<bool> {
@@ -122,8 +207,8 @@ impl App {
         let input = if commands { input } else { "" };
         match input {
             "/exit" | "/quit" => return Ok(false),
-            "/help" => self.push("Cody", "/login   ·   /model provider/model   ·   /image path   ·   /new   ·   /quit\nAlt+Enter  New line     ↑ ↓  History     PgUp PgDn  Scroll\nEnter  Send or steer   Esc  Cancel at the next action"),
-            "/image" => self.push("Cody", "Drop an image on the terminal or type /image path. It goes with your next message."),
+            "/help" => self.push("Help", help()),
+            "/image" => self.push("Help", "Drop an image on the terminal or type /image path. It goes with your next message."),
             _ if input.starts_with("/image ") => {
                 for path in dropped(&input[7..]) {
                     match crate::image::read(&path) {
@@ -139,7 +224,7 @@ impl App {
                 self.status.clear();
             }
             "/login" => self.push("Accounts", "/login chatgpt   ·   claude   ·   gemini   ·   copilot"),
-            _ if input.starts_with("/login ") && self.busy => self.push("Cody", "Finish the current task before signing in."),
+            _ if input.starts_with("/login ") && self.busy => self.push("Help", "Finish the current task before signing in."),
             _ if input.starts_with("/login ") => match crate::account::named(input[7..].trim()) {
                 Err(e) => self.push("Error", e),
                 Ok(account) => {
@@ -149,7 +234,10 @@ impl App {
                     terminal::enable_raw_mode()?;
                     execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste, Hide)?;
                     match login {
-                        Ok(()) => return self.submit(format!("/model {}", account.name), true),
+                        Ok(()) => {
+                            self.ready.push(account.name);
+                            return self.submit(format!("/model {}", account.name), true);
+                        }
                         Err(e) => self.push("Error", e),
                     }
                 }
@@ -161,7 +249,9 @@ impl App {
             }
             _ if input.starts_with("/model ") && !self.busy => {
                 let name = input[7..].trim();
+                // `provider/` alone means the provider's default.
                 let (provider, model) = name.split_once('/').map_or((name, None), |(p, m)| (p, Some(m.to_owned())));
+                let model = model.filter(|m| !m.is_empty());
                 match Provider::resolve(Some(provider.into()), model, None) {
                     Ok(p) => {
                         self.worker = None;
@@ -178,8 +268,8 @@ impl App {
             }
             "/cancel" if self.busy => self.cancel()?,
             "/cancel" => {}
-            "/new" => self.push("Cody", "Cancel the current task with Esc before starting a new conversation."),
-            _ if input.starts_with("/model ") => self.push("Cody", "Wait for the current reply before changing models."),
+            "/new" => self.push("Help", "Cancel the current task with Esc before starting a new conversation."),
+            _ if input.starts_with("/model ") => self.push("Help", "Wait for the current reply before changing models."),
             _ => {
                 if self.worker.is_none() {
                     self.start()?;
@@ -269,6 +359,21 @@ impl App {
 
     fn update(&mut self) -> bool {
         let mut changed = false;
+        if let Some(ready) = self.checking.as_ref().and_then(|found| found.try_recv().ok()) {
+            self.ready = ready;
+            self.checking = None;
+            changed = true;
+        }
+        match self.listing.as_ref().map(|(_, found)| found.try_recv()) {
+            Some(Ok(models)) => {
+                let (name, _) = self.listing.take().unwrap();
+                self.listed.insert(name, models);
+                self.pick = 0;
+                changed = true;
+            }
+            Some(Err(TryRecvError::Disconnected)) => self.listing = None,
+            _ => {}
+        }
         while let Some(worker) = self.worker.as_ref() {
             match worker.events.try_recv() {
                 Ok(msg) => {
@@ -308,6 +413,41 @@ impl App {
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let page = terminal::size()?.1.saturating_sub(9).max(1) as usize;
+        // An open menu takes the arrows, Tab and Enter.
+        let menu = self.menu();
+        let before = self.editor.text.clone();
+        if !menu.is_empty() && !ctrl {
+            let pick = self.pick.min(menu.len() - 1);
+            let plain = !k.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT);
+            match k.code {
+                Up => self.pick = (pick + menu.len() - 1) % menu.len(),
+                Down => self.pick = (pick + 1) % menu.len(),
+                Enter if plain && menu[pick].run => {
+                    self.editor.take();
+                    self.pick = 0;
+                    return self.submit(menu[pick].draft.clone(), true);
+                }
+                Enter | Tab if plain => {
+                    self.editor.set(&menu[pick].draft);
+                    self.pick = 0;
+                    self.list();
+                }
+                _ => {}
+            }
+            if matches!(k.code, Up | Down | Tab) || (k.code == Enter && plain) {
+                return Ok(true);
+            }
+        }
+        let outcome = self.key(k, ctrl, page);
+        if self.editor.text != before {
+            self.pick = 0;
+            self.list();
+        }
+        outcome
+    }
+
+    fn key(&mut self, k: event::KeyEvent, ctrl: bool, page: usize) -> io::Result<bool> {
+        use KeyCode::*;
         let e = &mut self.editor;
         match k.code {
             PageUp => self.scroll = self.scroll.saturating_add(page),
@@ -384,6 +524,12 @@ fn chat(mut args: Args) -> io::Result<i32> {
         busy: false,
         status: String::new(),
         scroll: 0,
+        pick: 0,
+        listed: HashMap::new(),
+        listing: None,
+        ready: Vec::new(),
+        checking: None,
+        checked: false,
     };
     terminal::enable_raw_mode()?;
     let _screen = Screen;

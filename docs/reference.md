@@ -84,7 +84,7 @@ Run `cody` to open a full-screen chat, or start with `cody --tui "review this ch
 | Esc | Cancel at the next action or clear the draft |
 | Ctrl+C | Cancel while working or quit when idle |
 
-`/help` shows shortcuts. `/new` resets the conversation and Python. `/model` lists providers. `/model ollama/qwen3` starts fresh on another model. Use `/quit` to leave. To resume a saved TUI session, use `cody --tui --continue` and send your next message.
+Type `/` to list the commands. The arrows choose one, and Enter or Tab accepts it. `/model` then lists the providers, with the ones that have a key or a sign-in first, and after a provider its models, newest first. `/model ollama/qwen3` typed in full starts fresh on that model. `/new` resets the conversation and Python. `/help` shows the commands and keys. Use `/quit` to leave. To resume a saved TUI session, use `cody --tui --continue` and send your next message.
 
 Attach images with `/image path`, or drop or paste image files into the terminal. `cody --image shot.png "what is wrong here"` does the same for one run. Cody accepts PNG, JPEG, GIF and WebP up to 5 MB each. Images need an API provider. Accounts do not take them.
 

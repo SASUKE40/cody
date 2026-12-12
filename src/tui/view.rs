@@ -106,25 +106,62 @@ fn item(s: &str) -> Option<(String, &str)> {
     (text.len() < rest.len()).then_some((marker, text))
 }
 
-// Wrap styled text by cell width, like `wrap`. Wrapped lines start with `hang`.
-fn flow(spans: Vec<Span>, hang: &Span, width: usize) -> Vec<Vec<Span>> {
-    let mut lines = vec![Vec::new()];
-    let mut used = 0;
-    for (color, bold, text) in spans {
-        let mut part = String::new();
-        for c in text.chars() {
-            let n = c.width().unwrap_or(0);
-            if used + n > width {
-                lines.last_mut().unwrap().push((color, bold, std::mem::take(&mut part)));
-                lines.push(vec![hang.clone()]);
-                used = hang.2.width();
+// Wrap styled text by cell width. The first line starts with `lead` and the
+// others with `hang`. With `words` a line ends at a space where it can. Code
+// breaks anywhere, like `wrap`.
+fn flow(lead: &Span, spans: Vec<Span>, hang: &Span, width: usize, words: bool) -> Vec<Vec<Span>> {
+    type Cell = (Color, bool, char);
+    let cells = |span: &Span| span.2.chars().map(|c| (span.0, span.1, c)).collect::<Vec<Cell>>();
+    let wide = |cells: &[Cell]| cells.iter().map(|c| c.2.width().unwrap_or(0)).sum::<usize>();
+    let mut lines = vec![cells(lead)];
+    // Where the line's own text starts, and where its last word does.
+    let (mut text, mut word) = (lines[0].len(), None);
+    let mut used = wide(&lines[0]);
+    for cell in spans.iter().flat_map(cells) {
+        let n = cell.2.width().unwrap_or(0);
+        // The second pass breaks inside a word that is longer than a line.
+        for _ in 0..2 {
+            let line = lines.last_mut().unwrap();
+            if used + n <= width || line.len() == text {
+                break;
             }
-            used += n;
-            part.push(c);
+            let rest = if cell.2 == ' ' { Vec::new() } else { word.take().map(|at| line.split_off(at)).unwrap_or_default() };
+            let mut next = cells(hang);
+            text = next.len();
+            next.extend(rest);
+            used = wide(&next);
+            lines.push(next);
+            word = None;
         }
-        lines.last_mut().unwrap().push((color, bold, part));
+        let line = lines.last_mut().unwrap();
+        // A space that ends a line is not carried to the next one.
+        if words && cell.2 == ' ' && line.len() == text && lines.len() > 1 {
+            continue;
+        }
+        used += n;
+        let line = lines.last_mut().unwrap();
+        line.push(cell);
+        if words && cell.2 == ' ' {
+            word = Some(line.len());
+        }
     }
-    lines
+    let join = |line: Vec<Cell>| {
+        let mut spans: Vec<Span> = Vec::new();
+        for (color, bold, c) in line {
+            match spans.last_mut() {
+                Some((c0, b0, text)) if *c0 == color && *b0 == bold => text.push(c),
+                _ => spans.push((color, bold, c.into())),
+            }
+        }
+        spans
+    };
+    lines.into_iter().map(join).collect()
+}
+
+// Plain text, wrapped at words.
+fn prose(text: &str, color: Color, width: usize) -> Vec<Vec<Span>> {
+    let none = (color, false, String::new());
+    text.split('\n').flat_map(|line| flow(&none, vec![(color, false, line.into())], &none, width, true)).collect()
 }
 
 // The Markdown subset Desktop renders: code fences, headings, lists and
@@ -140,21 +177,23 @@ fn markdown(text: &str, width: usize) -> Vec<Vec<Span>> {
         }
         let mut spans = Vec::new();
         let mut hang = (TEXT, false, String::new());
+        let mut lead = hang.clone();
         let level = body.bytes().take_while(|b| *b == b'#').count();
         if fenced {
             hang = (LINE, false, "│ ".into());
-            spans.extend([hang.clone(), (GOLD, false, line.into())]);
+            lead = hang.clone();
+            spans.push((GOLD, false, line.into()));
         } else if (1..=6).contains(&level) && body[level..].starts_with(' ') {
             inline(body[level..].trim(), BLUE, true, &mut spans);
         } else if let Some((marker, text)) = item(body) {
             let indent = line[..line.len() - body.len()].width().min(width / 3);
-            spans.push((BLUE, false, format!("{}{marker} ", " ".repeat(indent))));
+            lead = (BLUE, false, format!("{}{marker} ", " ".repeat(indent)));
             hang.2 = " ".repeat(indent + marker.width() + 1);
             inline(text, TEXT, false, &mut spans);
         } else {
             inline(line, TEXT, false, &mut spans);
         }
-        lines.extend(flow(spans, &hang, width));
+        lines.extend(flow(&lead, spans, &hang, width, !fenced));
     }
     lines
 }
@@ -210,8 +249,14 @@ impl App {
         }
         let reviewing = self.pending.is_some();
         let height = if reviewing { 1 } else { editor.len().min((rows / 4).clamp(1, 6)) };
-        let bar = rows - height - 4;
         let start = top + 2;
+        // The command menu opens under the draft. A long one scrolls and counts its rows.
+        let menu = self.menu();
+        let pick = self.pick.min(menu.len().saturating_sub(1));
+        let room = (rows - height - 5 - start).min(7);
+        let shown = if menu.len() <= room { menu.len() } else { room - 1 };
+        let below = if menu.len() <= room { shown } else { room };
+        let bar = rows - height - 4 - below;
         let visible = bar - start;
         if self.messages.is_empty() && visible >= 6 && width >= 40 {
             let art = [
@@ -223,6 +268,10 @@ impl App {
             let x = left + (width - art[0].width()) / 2;
             for (i, s) in art.iter().enumerate() {
                 put(&mut out, x, start + (visible - 4) / 2 + i, BLUE, s)?;
+            }
+            let tips = clip(&format!("v{}  ·  / commands  ·  Alt+Enter new line  ·  Ctrl+C quit", env!("CARGO_PKG_VERSION")), width);
+            if visible >= 8 {
+                put(&mut out, left + (width - tips.width()) / 2, start + (visible - 4) / 2 + 5, FAINT, &tips)?;
             }
         } else {
             let mut lines: Vec<Vec<Span>> = Vec::new();
@@ -236,10 +285,11 @@ impl App {
                 };
                 let color = if *role == "Result" { FAINT } else { TEXT };
                 let text = clean(text);
-                let body = if *role == "Cody" {
-                    markdown(&text, width - 2)
-                } else {
-                    wrap(&text, width - 2).into_iter().map(|s| vec![(color, false, s)]).collect()
+                // Code and its output keep their columns. Everything else wraps at words.
+                let body = match *role {
+                    "Cody" => markdown(&text, width - 2),
+                    "Python" | "Result" => wrap(&text, width - 2).into_iter().map(|s| vec![(color, false, s)]).collect(),
+                    _ => prose(&text, color, width - 2),
                 };
                 lines.push(Vec::new());
                 lines.extend(body.into_iter().rev().map(|mut spans| {
@@ -276,12 +326,27 @@ impl App {
                 }
             }
         }
-        let hint = if self.scroll > 0 {
+        let label = menu.iter().map(|c| c.label.width()).max().unwrap_or(0).min(width / 2);
+        let first = (pick + 1).saturating_sub(shown);
+        for (i, choice) in menu.iter().enumerate().skip(first).take(shown) {
+            let (mark, name, note) = if i == pick { ("→ ", BLUE, BLUE) } else { ("  ", TEXT, FAINT) };
+            let name_text = clip(&choice.label, label + 1);
+            let pad = " ".repeat(label + 2 - name_text.width());
+            let about = clip(&choice.note, width.saturating_sub(label + 5));
+            let y = bar + height + 2 + i - first;
+            row(&mut out, left, y, &[(BLUE, false, mark.into()), (name, false, name_text + &pad), (note, false, about)])?;
+        }
+        if below > shown {
+            put(&mut out, left + 2, bar + height + 2 + shown, FAINT, &format!("({}/{})", pick + 1, menu.len()))?;
+        }
+        let hint = if !menu.is_empty() {
+            "↑ ↓  Choose    Enter  Accept"
+        } else if self.scroll > 0 {
             "PgDn  ↓"
         } else if self.busy {
             "Esc  Cancel"
         } else {
-            "/help"
+            "/  Commands"
         };
         let status = if self.status.is_empty() { "Ask before running" } else { &self.status };
         let status = match self.images.len() {
@@ -289,6 +354,7 @@ impl App {
             1 => format!("1 image attached  ·  {status}"),
             n => format!("{n} images attached  ·  {status}"),
         };
+        let hint = if hint.width() + 12 > width { "" } else { hint };
         put(&mut out, left, rows - 2, if self.busy { BLUE } else { FAINT }, &clip(&status, width - hint.width() - 1))?;
         put(&mut out, end - hint.width(), rows - 2, FAINT, hint)?;
         if !reviewing {
@@ -324,5 +390,10 @@ mod tests {
         // Wrapped items align under their text and code keeps its gutter.
         let wrapped: Vec<_> = markdown("- ab界cd\n```\nabcdef", 6).iter().map(|l| text(l)).collect();
         assert_eq!(wrapped, ["• ab界", "  cd", "│ abcd", "│ ef"]);
+        // Lines end at a space. Code and a word longer than a line break anywhere.
+        let words: Vec<_> = markdown("one two three\n- four five six\nabcdefghijkl mn\n```\na b c d e", 9).iter().map(|l| text(l)).collect();
+        assert_eq!(words, ["one two ", "three", "• four ", "  five ", "  six", "abcdefghi", "jkl mn", "│ a b c d", "│  e"]);
+        let plain: Vec<_> = prose("to be or not\n\nto be", TEXT, 6).iter().map(|l| text(l)).collect();
+        assert_eq!(plain, ["to be ", "or not", "", "to be"]);
     }
 }
