@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 
 const SYSTEM_PROMPT: &str = "You are a coding agent. You run inside a minimal framework with one loop and one tool, `code`, a persistent Python interpreter.
 
+Imports, variables, and functions persist across `code` calls. Define helpers once and call them by name in later turns. Reuse results while their inputs are unchanged. A timeout or interpreter restart clears Python state.
+
 You decide how to approach the task and manage your context. Complete the task as accurately and efficiently as possible.
 Avoid repeating work. Once the task is complete and verified, finish.
 
