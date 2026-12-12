@@ -11,7 +11,7 @@ The [binary installer](../scripts/install.sh) checks the SHA-256 digest before i
 ## How it works
 
 - Cody sends the conversation to the model. Then it runs the tool calls and adds the results.
-- The tool is `code`. It runs Python in one interpreter. The interpreter keeps its state between calls.
+- The only tool is `code`. The model writes Python directly. Imports, variables and functions persist between calls.
 - Cody keeps token counts, cost and timing in the run logs. The model sees results and actionable feedback.
 - A reply without a tool call finishes the task.
 - The model can edit `context.json`. Cody also compacts long conversations automatically.
@@ -133,15 +133,6 @@ Cody reads `AGENTS.md` from the nearest Git root down to the working directory a
 
 - `--skill review` adds `.cody/skills/review/SKILL.md` or `.agents/skills/review/SKILL.md` to the instructions. You can also pass a file or a directory containing `SKILL.md`.
 - `--extension helpers.py` loads trusted Python definitions into the worker before the first call and after a worker restart. Extension startup runs without an approval prompt. Repeat either flag to load more files.
-
-The model still has one tool. It can use these functions inside Python.
-
-```python
-read("src/main.rs", 1, 40)        # One-based line range, inclusive
-search(r"fn main", "src")         # Regex, up to 10 matches by default
-edit("config.txt", "old", "new")  # Requires exactly one match
-shell("cargo test")               # Prints output and raises on failure
-```
 
 ## JSON-RPC
 

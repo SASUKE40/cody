@@ -61,18 +61,26 @@
           <div class="titlebar">Fix the failing test in cart.py</div>
           <div aria-live="polite">
             <div id="read">
-              <pre><b>file</b> = <em>"cart.py"</em>
-<i>print</i>(<i>read</i>(file))</pre>
+              <pre>from pathlib import Path
+<b>file</b> = <i>Path</i>(<em>"cart.py"</em>)
+<b>src</b> = file.<i>read_text</i>()
+<i>print</i>(src)</pre>
               <pre class="output">def total(price, quantity):
     return price + quantity</pre>
             </div>
             <div id="edit">
-              <pre><i>edit</i>(file, <em>"price + quantity"</em>,
-           <em>"price * quantity"</em>)</pre>
-              <pre class="output">Edited cart.py</pre>
+              <pre><b>old</b> = <em>"price + quantity"</em>
+assert src.<i>count</i>(old) == 1
+<b>fixed</b> = src.<i>replace</i>(old, <em>"price * quantity"</em>)
+file.<i>write_text</i>(fixed)
+<i>print</i>(fixed)</pre>
+              <pre class="output">def total(price, quantity):
+    return price * quantity</pre>
             </div>
             <div id="test">
-              <pre><i>shell</i>(<em>"python3 -m pytest -q"</em>)</pre>
+              <pre>import subprocess, sys
+<b>cmd</b> = [sys.executable, <em>"-m"</em>, <em>"pytest"</em>, <em>"-q"</em>]
+result = subprocess.<i>run</i>(cmd, check=True)</pre>
               <pre class="output"><em>1 passed</em></pre>
             </div>
           </div>
