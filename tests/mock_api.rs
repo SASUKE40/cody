@@ -147,6 +147,7 @@ print("had", len(msgs), "messages")
     let summary: Value = serde_json::from_str(&std::fs::read_to_string(format!("{state}/summary.json")).unwrap()).unwrap();
     assert_eq!(summary["exit_reason"], "done");
     assert_eq!(summary["turns"], 6);
+    assert!(summary.get("stages").is_none());
 
     // ATIF trajectory: system prompt, task, then one agent step per API call.
     let t: Value = serde_json::from_str(&std::fs::read_to_string(format!("{state}/trajectory.json")).unwrap()).unwrap();
@@ -395,6 +396,151 @@ fn agent(state: &str, addr: &str) -> Command {
     cmd
 }
 
+fn read_run(state: &str, file: &str) -> Value {
+    serde_json::from_slice(&std::fs::read(format!("{state}/{file}.json")).unwrap()).unwrap()
+}
+
+fn stage_names(summary: &Value) -> Vec<&str> {
+    summary["stages"].as_array().unwrap().iter().map(|s| s["stage"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn staged_handoffs_share_one_worker_and_account_for_every_turn() {
+    let reply = |text: &str| {
+        let mut r = final_reply();
+        r["content"][0]["text"] = json!(text);
+        r
+    };
+    let (addr, seen) = serve(vec![
+        tool_use("read", "x = 21"),
+        reply("Found the input"),
+        tool_use("change", "x *= 2"),
+        reply("Doubled the input"),
+        tool_use("check", "print(x)"),
+        reply("Verified 42"),
+    ]);
+    let state = tempdir();
+    let out = agent(&state, &addr).args(["--staged", "--stream", "double it"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Verified 42");
+    assert!(!stderr.contains("Found the input") && !stderr.contains("Doubled the input"));
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 6);
+    for (i, (_, body)) in requests.iter().enumerate() {
+        assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(body["tools"][0]["name"], "code");
+        let instruction = ["Inspection stage", "Implementation stage", "Verification stage"][i / 2];
+        assert!(body["system"][0]["text"].as_str().unwrap().contains(instruction));
+        assert_eq!(body["stream"] == true, i >= 4);
+    }
+    assert!(requests[2].1["messages"].to_string().contains("Found the input"));
+    assert!(requests[4].1["messages"].to_string().contains("Doubled the input"));
+    assert!(tool_result_text(&requests[5].1).contains("42\\n"));
+    let summary = read_run(&state, "summary");
+    assert_eq!(stage_names(&summary), ["inspect", "implement", "verify"]);
+    let records = summary["stages"].as_array().unwrap();
+    for (i, record) in records.iter().enumerate() {
+        assert_eq!(record["first_turn"], i * 2 + 1);
+        assert_eq!(record["turns"], 2);
+        assert_eq!(record["input_tokens"], 120);
+        assert_eq!(record["cache_read_input_tokens"], 1000);
+        assert_eq!(record["cache_creation_input_tokens"], 10);
+        assert_eq!(record["output_tokens"], 54);
+        assert!(record["elapsed_secs"].as_f64().unwrap() > 0.0);
+        assert!((record["cost_usd"].as_f64().unwrap() - 0.00181).abs() < 1e-10);
+    }
+    for key in ["turns", "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens", "cost_usd"] {
+        let total: f64 = records.iter().map(|s| s[key].as_f64().unwrap()).sum();
+        assert!((summary[key].as_f64().unwrap() - total).abs() < 1e-10, "{key}");
+    }
+    let trajectory = read_run(&state, "trajectory");
+    assert_eq!(trajectory["final_metrics"]["extra"]["stages"], summary["stages"]);
+    let stages: Vec<_> = trajectory["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["source"] == "agent")
+        .map(|s| s["extra"]["stage"].as_str().unwrap())
+        .collect();
+    assert_eq!(stages, ["inspect", "inspect", "implement", "implement", "verify", "verify"]);
+}
+
+#[test]
+fn staged_verification_allows_one_repair_and_skips_intermediate_checks() {
+    let (addr, seen) = serve(vec![final_reply(); 5]);
+    let dir = tempdir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = agent(".cody", &addr)
+        .current_dir(&dir)
+        .args(["--staged", "--verify", "echo check >> attempts; exit 1", "run"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    assert!(out.stdout.is_empty());
+    let summary = read_run(&format!("{dir}/.cody"), "summary");
+    assert_eq!(stage_names(&summary), ["inspect", "implement", "verify", "implement", "verify"]);
+    assert_eq!(std::fs::read_to_string(format!("{dir}/attempts")).unwrap().lines().count(), 2);
+    let requests = seen.lock().unwrap();
+    assert!(tool_result_text(&requests[3].1).contains("Verification failed"));
+    assert_eq!(requests[3].1["output_config"]["effort"], "high");
+}
+
+#[test]
+fn staged_resume_picks_up_at_the_next_stage_and_keeps_limits_global() {
+    let state = tempdir();
+    let (addr, seen) = serve(vec![final_reply(); 3]);
+    let first = agent(&state, &addr).args(["--staged", "--max-turns", "1", "task"]).output().unwrap();
+    assert_eq!(first.status.code(), Some(3));
+    assert!(first.stdout.is_empty());
+    assert_eq!(stage_names(&read_run(&state, "summary")), ["inspect"]);
+    let second = agent(&state, &addr).arg("--continue").output().unwrap();
+    assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
+    assert_eq!(stage_names(&read_run(&state, "summary")), ["implement", "verify"]);
+    assert_eq!(seen.lock().unwrap().len(), 3);
+
+    let (addr, seen) = serve(vec![done(), done()]);
+    let out = cody(&state)
+        .args(["--base-url", &addr, "--model", "local", "--staged", "--token-budget", "50", "task"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    let summary = read_run(&state, "summary");
+    assert_eq!(summary["exit_reason"], "budget_exhausted");
+    assert_eq!(summary["final_message"], "");
+    assert_eq!(stage_names(&summary), ["inspect", "implement"]);
+    assert!(summary["stages"][0]["cost_usd"].is_null());
+}
+
+#[test]
+fn staged_chat_reports_neon_cost_and_rpc_progress() {
+    use std::process::Stdio;
+    let (addr, _) = serve(vec![done(), done(), done()]);
+    let mut child = cody(&tempdir())
+        .args(["--base-url", &addr, "--model", "gemini-4-neon", "--staged", "--rpc"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let prompt = json!({"jsonrpc":"2.0","id":42,"method":"prompt","params":{"text":"task"}});
+    writeln!(child.stdin.take().unwrap(), "{prompt}").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let events: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    assert_eq!(events.len(), 4);
+    for (event, name) in events.iter().zip(["inspect", "implement", "verify"]) {
+        assert_eq!(event["method"], "stage");
+        assert_eq!(event["params"]["stage"], name);
+    }
+    assert_eq!(events[3]["id"], 42);
+    let summary = &events[3]["result"];
+    assert_eq!(stage_names(summary), ["inspect", "implement", "verify"]);
+    assert!((summary["stages"][0]["cost_usd"].as_f64().unwrap() - 0.0001308).abs() < 1e-10);
+    assert!((summary["cost_usd"].as_f64().unwrap() - 0.0003924).abs() < 1e-10);
+}
+
 #[test]
 fn large_and_repeated_results_remain_available_to_code() {
     let state = tempdir();
@@ -502,10 +648,22 @@ except OSError as error:
     assert error.errno == 30
     print("protected")
 "#;
-        let (addr, seen) = serve(vec![tool_use("tool", code), final_reply()]);
-        let out =
-            agent(".cody", &addr).current_dir(&dir).env("PRIVATE_TEST_VALUE", "secret").args([mode, "check"]).output().unwrap();
+        let mut replies = vec![tool_use("tool", code), final_reply(), final_reply()];
+        if mode == "--sandbox" {
+            replies.push(final_reply());
+        }
+        let (addr, seen) = serve(replies);
+        let out = agent(".cody", &addr)
+            .current_dir(&dir)
+            .env("PRIVATE_TEST_VALUE", "secret")
+            .args([mode, "--staged", "check"])
+            .output()
+            .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let summary = read_run(&format!("{dir}/.cody"), "summary");
+        let stages = stage_names(&summary);
+        assert_eq!(stages.contains(&"implement"), mode == "--sandbox");
+        assert_eq!(stages.last(), Some(&"verify"));
         let text = tool_result_text(&seen.lock().unwrap()[1].1);
         assert!(text.contains(if mode == "--readonly" { "protected" } else { "allowed" }), "{text}");
         assert_eq!(std::path::Path::new(&dir).join("created").exists(), mode == "--sandbox");
