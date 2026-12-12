@@ -21,9 +21,13 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const SYSTEM_PROMPT: &str = "You are a coding agent. Follow the project instructions. Use code to inspect only what you need. \
-Start with a focused search, diff or short line range. Expand when needed. Reuse Python variables and functions. Print only relevant findings. \
-Check your changes. Finish with a concise reply describing the result and any remaining issues.";
+const SYSTEM_PROMPT: &str = "You are a coding agent. You run inside a minimal framework with one loop and one tool, `code`, a persistent Python interpreter.
+
+You decide how to approach the task and manage your context. Complete the task as accurately and efficiently as possible.
+
+Your editable conversation history is stored in `context_path`. You may shorten or reorganize it to stay focused.
+
+Check your work. When finished, reply without calling a tool. State what you produced and where.";
 
 const OUTPUT_LIMIT: usize = 50_000;
 const OUTPUT_KEEP: usize = 20_000;
@@ -144,7 +148,7 @@ fn tool_def(timeout: u64) -> Value {
     json!({
         "name": "code",
         "description": format!(
-    "Run Python 3 in a persistent interpreter. Import modules as needed and define your own functions for repeated work. \
+    "Run Python 3 in a persistent interpreter. Import modules as needed. \
     Captures stdout, stderr and the last expression's repr. Timeout ({timeout}s) resets Python.
 
 Large or repeated results are abbreviated. Use context_path to inspect omitted text. This JSON file holds prior user and assistant messages \
