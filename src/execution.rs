@@ -25,7 +25,10 @@ impl Mode {
 pub struct Execution {
     pub mode: Mode,
     pub python: String,
+    /// The state directory, which a sandbox hides from the project.
     pub state: PathBuf,
+    /// This run's context file. A second chat keeps its own.
+    pub context: PathBuf,
     pub extensions: Vec<String>,
 }
 
@@ -92,7 +95,7 @@ impl Execution {
         }
         // Only the context file is shared with the host's run state.
         cmd.arg("--bind")
-            .arg(self.state.join("context.json"))
+            .arg(&self.context)
             .arg("/tmp/context.json")
             .args(["--chdir", "/work", "--"])
             .arg(&self.python);

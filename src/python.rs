@@ -41,7 +41,7 @@ impl Python {
             cmd.creation_flags(0x08000000).args(["-X", "utf8"]); // CREATE_NO_WINDOW
         }
         let context = if self.execution.mode == Mode::Host {
-            self.execution.state.join("context.json")
+            self.execution.context.clone()
         } else {
             "/tmp/context.json".into()
         };

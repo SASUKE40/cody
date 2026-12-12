@@ -144,9 +144,33 @@ impl Session {
     }
 }
 
-// The context, cumulative log, latest summary and ATIF file are shared by
-// sessions in a state directory. Never let two live workers overwrite them.
-pub fn lock(state: &Path) -> Result<fs::File, String> {
+/// Claim a folder for this process's run files: the context, cumulative log,
+/// latest summary and ATIF file. Two live workers never overwrite them. A chat
+/// that finds the state directory taken keeps its run files in a folder of
+/// its own inside it. Saved sessions stay together, one file each. A one-shot
+/// run fails instead: a script looks for its files in the state directory.
+pub fn lock(state: &Path, chat: bool) -> Result<(PathBuf, fs::File), String> {
+    if let Some(file) = claim(state)? {
+        return Ok((state.to_owned(), file));
+    }
+    for n in 2..=9 {
+        if !chat {
+            break;
+        }
+        let side = state.join(format!("chat-{n}"));
+        if side.is_symlink() {
+            return Err(format!("refusing symlink in run state: chat-{n}"));
+        }
+        fs::create_dir_all(&side).map_err(|e| e.to_string())?;
+        if let Some(file) = claim(&side)? {
+            return Ok((side, file));
+        }
+    }
+    Err("Another Cody is running in this folder. Quit it first, or give this one its own --state-dir.".into())
+}
+
+// The lock on a folder of run files, unless another process holds it.
+fn claim(state: &Path) -> Result<Option<fs::File>, String> {
     for name in [
         "context.json",
         "trajectory.json",
@@ -162,9 +186,9 @@ pub fn lock(state: &Path) -> Result<fs::File, String> {
         }
     }
     let file = fs::OpenOptions::new().create(true).read(true).append(true).open(state.join("run.lock")).map_err(|e| e.to_string())?;
-    file.try_lock().map_err(|e| match e {
-        fs::TryLockError::WouldBlock => "Another Cody is running in this folder. Quit it first, or give this one its own --state-dir.".to_owned(),
-        fs::TryLockError::Error(e) => format!("cannot lock run state, use a separate --state-dir: {e}"),
-    })?;
-    Ok(file)
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(format!("cannot lock run state, use a separate --state-dir: {e}")),
+    }
 }
