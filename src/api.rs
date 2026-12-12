@@ -64,6 +64,12 @@ impl Client {
     ) -> Result<Value, String> {
         let model = &self.provider.model;
         let history = crate::preview::messages(history);
+        if let Some(account) = crate::account::find(self.provider.name) {
+            if max_tokens.is_some() {
+                return Err("--max-tokens requires an API provider".into());
+            }
+            return account.create(&self.provider, system, &history, tools);
+        }
         if self.provider.responses() {
             let mut body = crate::responses::request(model, system, &history, tools);
             if let Some(level) = effort {

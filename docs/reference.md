@@ -38,6 +38,28 @@ Run `cody --providers` for all presets and `cody --help` for options. Choose a m
 
 Cody reports token counts when supplied by the provider. For models without built-in pricing, the cost is unknown (`null` in the summary).
 
+### Accounts
+
+Install your provider’s official CLI on `PATH`. In the TUI, type `/login chatgpt` to sign in and select that account. In Desktop, choose an account in model settings and click **Sign in**, then **Save**. If already signed in, select the account directly.
+
+| Account | Required client | Sign in from the shell | Select in Cody |
+| --- | --- | --- | --- |
+| ChatGPT | [Codex CLI](https://developers.openai.com/codex/cli/) | `cody --login chatgpt` | `/model chatgpt` |
+| Claude | [Claude Code](https://code.claude.com/docs/en/quickstart) | `cody --login claude` | `/model claude` |
+| Gemini | [Gemini CLI](https://geminicli.com/docs/get-started/) | `cody --login gemini` | `/model gemini-cli` |
+| GitHub Copilot | [Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli) | `cody --login copilot` | `/model copilot` |
+
+For Gemini choose **Sign in with Google**, then `/quit`. The `gemini` API provider still uses `GEMINI_API_KEY`. Each account uses the client’s default model unless you specify a model ID.
+
+```sh
+cody --subscription claude --ask "Review the latest diff"
+cody --subscription gemini
+```
+
+Set `CODY_PROVIDER` to the name following `/model` to reuse it. Account access requires a plan that permits the official client’s non-interactive mode. The provider manages authentication, usage limits, billing and logout. Check its extra usage and billing settings before running long tasks.
+
+Cody sends conversation history to a fresh client process each turn. The client returns one complete reply or a Python request for Cody’s `code` tool. Cody omits API key environment variables, rejects custom endpoints for accounts and never switches to an API provider on sign-in failure. The client may keep its own history. Account replies appear when complete. Token reporting depends on the client. API pricing, `--budget`, `--max-tokens` and effort controls are unavailable in account mode.
+
 ### Reasoning effort
 
 `--effort auto` starts low for short tasks. Longer prompts, more rounds and failed calls raise effort. Use `--effort low`, `medium` or `high` to pin a level. Some models also accept `xhigh` or `max`.

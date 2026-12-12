@@ -63,6 +63,7 @@ $("#toggle").onclick = () => {
 };
 
 const names = {
+  chatgpt: "ChatGPT", claude: "Claude", "gemini-cli": "Gemini account", copilot: "GitHub Copilot",
   anthropic: "Anthropic", openai: "OpenAI", openrouter: "OpenRouter", gemini: "Gemini",
   deepseek: "DeepSeek", xai: "xAI", lmstudio: "LM Studio", zai: "Z.ai", custom: "Custom"
 };
@@ -85,6 +86,10 @@ function fillProvider() {
   $("#baseURL").required = !$("#endpoint").hidden;
   $("#baseURL").setCustomValidity("");
   $("#baseURL").value = profile?.baseURL || "";
+  $("#key").closest("label").hidden = !!p.login;
+  $("#key").disabled = !!p.login;
+  $("#login").hidden = !p.login;
+  $("#notice").textContent = p.login ? "" : active ? "Saving restarts Python." : "Keys stay in memory.";
   $("#keyLabel").textContent = p.key;
   $("#key").value = profile?.key || "";
   $("#key").required = !p.optional && !p.configured;
@@ -97,11 +102,23 @@ function preferences() {
   $("#provider").value = settings.provider;
   if (!$("#provider").value) $("#provider").value = providers[0].name;
   fillProvider();
-  $("#notice").textContent = active ? "Saving restarts Python." : "Keys stay in memory.";
+
   dialog.showModal();
 }
 $("#settings").onclick = $("#model").onclick = preferences;
 $("#provider").onchange = fillProvider;
+$("#login").onclick = async () => {
+  const name = $("#provider").value;
+  $("#login").disabled = true;
+  try {
+    await call("Login", name);
+    if ($("#provider").value === name) $("#notice").textContent = "Finish in the terminal.";
+  } catch (e) {
+    if ($("#provider").value === name) $("#notice").textContent = e.message || String(e);
+  } finally {
+    $("#login").disabled = false;
+  }
+};
 $("#baseURL").oninput = () => {
   // A saved key belongs to the endpoint the user entered it for.
   $("#key").value = "";
@@ -112,7 +129,7 @@ dialog.onclose = () => { $("#key").value = ""; };
 $("#preferences").onsubmit = async e => {
   e.preventDefault();
   const next = { provider: $("#provider").value, model: $("#modelID").value.trim(),
-    key: $("#key").value.trim(), baseURL: $("#endpoint").hidden ? "" : $("#baseURL").value.trim() };
+    key: $("#key").disabled ? "" : $("#key").value.trim(), baseURL: $("#endpoint").hidden ? "" : $("#baseURL").value.trim() };
   if (!next.model) return $("#modelID").focus();
   if (next.provider === "custom") {
     const url = new URL(next.baseURL);

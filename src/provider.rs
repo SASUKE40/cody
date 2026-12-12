@@ -1,4 +1,5 @@
 //! Select a provider before starting the tool process or writing task state.
+use crate::account;
 use std::env;
 
 struct Preset {
@@ -47,20 +48,27 @@ impl Preset {
 
 // Desktop uses the same presets as the CLI. Never return key values.
 pub fn catalog() -> serde_json::Value {
-    let presets: Vec<_> = PRESETS.iter().map(|p| {
+    let mut presets: Vec<_> = PRESETS.iter().map(|p| {
         let configured = var(&p.key()).is_some() || (p.name == "anthropic" && var("ANTHROPIC_AUTH_TOKEN").is_some());
         serde_json::json!({"name": p.name, "model": p.model, "key": p.key(),
                            "optional": p.key_optional(), "configured": configured})
     }).collect();
+    presets.extend(account::ACCOUNTS.iter().map(|a| serde_json::json!({
+        "name":a.name, "model":"default", "key":"", "optional":true, "configured":false,
+        "login":format!("cody --login {}", a.name)
+    })));
     serde_json::json!(presets)
 }
 
 pub fn list() {
-    println!("{:<14} {:<28} DEFAULT MODEL", "PROVIDER", "API KEY");
+    println!("{:<14} {:<28} DEFAULT MODEL", "PROVIDER", "KEY OR SIGN-IN");
     for p in PRESETS {
         let (key, model) =
             if p.key_optional() { (format!("{} (optional)", p.key()), "specify --model") } else { (p.key(), p.model) };
         println!("{:<14} {:<28} {model}", p.name, key);
+    }
+    for a in account::ACCOUNTS {
+        println!("{:<14} {:<28} default", a.name, format!("cody --login {}", a.name));
     }
     println!("Use --model provider/model or --provider provider. For custom, set --base-url or CODY_BASE_URL.");
 }
@@ -71,6 +79,9 @@ pub fn remove_keys(cmd: &mut std::process::Command) {
     for p in PRESETS {
         cmd.env_remove(p.key());
         cmd.env_remove(format!("CODY_{}", p.key()));
+    }
+    for key in ["CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN", "COPILOT_GITHUB_TOKEN", "GOOGLE_API_KEY"] {
+        cmd.env_remove(key);
     }
     cmd.env_remove("ANTHROPIC_AUTH_TOKEN").env_remove("CODY_ANTHROPIC_AUTH_TOKEN");
 }
@@ -135,10 +146,22 @@ impl Provider {
             (Some(name), _) => (name, model.as_deref()),
             (None, Some((prefix, id))) => (prefix, Some(id)),
             (None, None) => match model.as_deref() {
-                Some(id) if PRESETS.iter().any(|p| !p.key_optional() && p.name == id) => (id, None),
+                Some(id) if account::find(id).is_some() || PRESETS.iter().any(|p| !p.key_optional() && p.name == id) => (id, None),
                 id => (detect()?, id),
             },
         };
+        if let Some(account) = account::find(name) {
+            if base.is_some() {
+                return Err("an account cannot be combined with --base-url".into());
+            }
+            let model = model.unwrap_or("default");
+            if !model.starts_with(|c: char| c.is_ascii_alphanumeric())
+                || !model.chars().all(|c| c.is_ascii_alphanumeric() || "-._/:".contains(c))
+            {
+                return Err("invalid account model ID".into());
+            }
+            return Ok(Self { name: account.name, model: model.into(), url: String::new(), auth: None });
+        }
         let p = PRESETS.iter().find(|p| p.name.eq_ignore_ascii_case(name)).ok_or_else(|| {
             format!("unknown provider {name:?}. Run cody --providers, or use --base-url for a compatible API")
         })?;

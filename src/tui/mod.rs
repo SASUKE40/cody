@@ -92,21 +92,38 @@ impl App {
         self.messages.push((role, text.into()));
     }
 
-    fn submit(&mut self, text: String) -> io::Result<bool> {
+    fn submit(&mut self, text: String, commands: bool) -> io::Result<bool> {
         let input = text.trim();
         if input.is_empty() {
             return Ok(true);
         }
         self.scroll = 0;
+        let input = if commands { input } else { "" };
         match input {
             "/exit" | "/quit" => return Ok(false),
-            "/help" => self.push("Cody", "/model provider/model   ·   /new   ·   /quit\nAlt+Enter  New line     ↑ ↓  History     PgUp PgDn  Scroll\nEnter  Send or steer   Esc  Cancel at the next action"),
+            "/help" => self.push("Cody", "/login   ·   /model provider/model   ·   /new   ·   /quit\nAlt+Enter  New line     ↑ ↓  History     PgUp PgDn  Scroll\nEnter  Send or steer   Esc  Cancel at the next action"),
             "/new" if !self.busy => {
                 self.worker = None;
                 self.args.resume = None;
                 self.messages.clear();
                 self.status.clear();
             }
+            "/login" => self.push("Accounts", "/login chatgpt   ·   claude   ·   gemini   ·   copilot"),
+            _ if input.starts_with("/login ") && self.busy => self.push("Cody", "Finish the current task before signing in."),
+            _ if input.starts_with("/login ") => match crate::account::named(input[7..].trim()) {
+                Err(e) => self.push("Error", e),
+                Ok(account) => {
+                    execute!(io::stdout(), DisableBracketedPaste, LeaveAlternateScreen, Show)?;
+                    terminal::disable_raw_mode()?;
+                    let login = account.login();
+                    terminal::enable_raw_mode()?;
+                    execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste, Hide)?;
+                    match login {
+                        Ok(()) => return self.submit(format!("/model {}", account.name), true),
+                        Err(e) => self.push("Error", e),
+                    }
+                }
+            },
             "/model" => {
                 let names = crate::provider::catalog();
                 let names: Vec<_> = names.as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
@@ -265,7 +282,7 @@ impl App {
             Enter if k.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) => e.insert("\n"),
             Enter => {
                 let text = e.take();
-                return self.submit(text);
+                return self.submit(text, true);
             }
             Char(c) if !ctrl => e.insert(&c.to_string()),
             Char('u') if ctrl => {
@@ -315,7 +332,7 @@ pub fn run(mut args: Args) -> io::Result<i32> {
     terminal::enable_raw_mode()?;
     let _screen = Screen;
     execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste, Hide)?;
-    if !first.is_empty() && !app.submit(first)? {
+    if !first.is_empty() && !app.submit(first, false)? {
         return Ok(0);
     }
     let mut changed = true;

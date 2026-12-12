@@ -969,3 +969,84 @@ fn full_screen_mode_leaves_pipes_and_rpc_alone() {
     assert!(out.status.success());
     assert!(!out.stdout.contains(&0x1b));
 }
+
+#[test]
+fn subscriptions_are_explicit_and_never_accept_endpoints_or_flags_as_models() {
+    for extra in [
+        vec!["--base-url", "https://example.invalid"],
+        vec!["--provider", "openai"],
+        vec!["--model", "--other-flag"],
+        vec!["--model", "test&exit"],
+    ] {
+        let out = cody(&tempdir()).args(["--subscription", "chatgpt"]).args(extra).arg("test").output().unwrap();
+        assert!(!out.status.success());
+    }
+    let out = cody(&tempdir()).env("OPENAI_API_KEY", "secret").arg("--providers-json").output().unwrap();
+    let list = serde_json::from_slice::<Value>(&out.stdout).unwrap();
+    let accounts: Vec<_> = list.as_array().unwrap().iter().filter(|p| p["login"].is_string()).collect();
+    assert_eq!(accounts.len(), 4);
+    assert!(accounts.iter().all(|p| p["optional"] == true && p["key"] == ""));
+    assert!(!list.to_string().contains("secret"));
+}
+
+#[cfg(unix)]
+#[test]
+fn account_clients_keep_login_private_and_run_only_the_code_tool() {
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+    let root = tempdir();
+    let bin = Path::new(&root);
+    fs::create_dir_all(bin.join(".gemini")).unwrap();
+    let path = format!("{root}:{}", std::env::var("PATH").unwrap());
+    for (name, command) in [("chatgpt","codex"), ("gemini","gemini"), ("claude","claude"), ("copilot","copilot")] {
+        let file = bin.join(command);
+        fs::write(&file, r#"#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+assert not any(k in os.environ for k in ['OPENAI_API_KEY','ANTHROPIC_AUTH_TOKEN','GEMINI_API_KEY','GH_TOKEN','COPILOT_PROVIDER_API_KEY'])
+a = sys.argv[1:]
+name = Path(sys.argv[0]).name
+home = Path.home()
+if a in (['login'],['auth','login','--claudeai'],[]):
+    (home/(name+'.login')).touch()
+    if name=='gemini':
+        (home/'.gemini/settings.json').write_text('{"security":{"auth":{"selectedType":"oauth-personal"}}}')
+    sys.exit(0)
+assert (home/(name+'.login')).exists()
+if a==['login','status']:
+    print('Logged in using ChatGPT',file=sys.stderr)
+    sys.exit(0)
+if a==['auth','status','--json']:
+    print('{"loggedIn":true,"authMethod":"claude.ai"}')
+    sys.exit(0)
+assert name!='codex' or ('--ignore-user-config' in a and 'shell_tool' in a and 'read-only' in a)
+assert name!='gemini' or 'decision = "deny"' in Path('deny.toml').read_text()
+assert name!='claude' or a[a.index('--tools')+1]==''
+assert name!='copilot' or a[a.index('--deny-tool')+1]=='*'
+assert a[a.index('--model')+1]=='example'
+request=json.load(sys.stdin)
+assert request['tool']['name']=='code' and 'set variable' in str(request)
+data=json.dumps({'answer':'account done'} if 'tool_result' in str(request['messages']) else {'code':'print(41+1)'})
+if name=='codex': Path('reply.txt').write_text(data)
+elif name=='gemini': print(json.dumps({'response':data}))
+elif name=='claude': print(json.dumps({'result':data,'is_error':False}))
+else: print(data)
+"#).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_cody")).env_clear().env("PATH",&path)
+            .env("HOME",&root).env("OPENAI_API_KEY","secret").env("GH_TOKEN","secret")
+            .env("GEMINI_API_KEY","secret").env("ANTHROPIC_AUTH_TOKEN","secret").env("COPILOT_PROVIDER_API_KEY","secret")
+            .current_dir(bin).args(args).output().unwrap();
+        if name != "copilot" {
+            let out = run(&["--subscription",name,"test"]);
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("--login"));
+        }
+        let login = run(&["--login", name]);
+        assert!(login.status.success(), "{name} {}", String::from_utf8_lossy(&login.stderr));
+        let out = run(&["--subscription",name,"--model","example","--max-turns","3","set variable"]);
+        assert!(out.status.success(), "{name} {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(),"account done");
+        let trace = fs::read_to_string(bin.join(".cody/trajectory.jsonl")).unwrap();
+        assert!(trace.contains("42") && !trace.contains("secret"));
+    }
+}

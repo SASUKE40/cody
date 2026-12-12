@@ -1,5 +1,6 @@
 //! Cody: a minimal coding-agent harness. One loop, one tool (`code`, persistent Python).
 
+mod account;
 mod api;
 mod atif;
 mod chat;
