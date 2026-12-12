@@ -1,13 +1,16 @@
 # Persistent Python worker for Cody's `code` tool.
 # Protocol: one JSON object per line on the original stdin ({"code": str}),
-# one JSON object per line on the original stdout ({"output": str, "ok": bool}).
+# one JSON object per line on stdout (output, ok and optional computation metrics).
 # While user code runs, fds 1 and 2 point at a temp file (so subprocess output
 # is captured too) and fd 0 points at /dev/null.
 import ast
+import functools
 import json
+import keyword
 import os
 import sys
 import tempfile
+import time
 import traceback
 
 proto_in = os.fdopen(os.dup(0), "r", encoding="utf-8")
@@ -101,12 +104,11 @@ def _fragment(value):
     return ast.parse(repr(value), "<literal>").body
 
 
-def splice(template, *parts):
-    """Fill ... in a quote, in source order. Only standalone slots accept statements."""
+def _fill(template, parts):
     if not isinstance(template, _Quoted):
-        raise TypeError("splice expects a quoted template")
+        raise TypeError("expected a quoted template")
     if not hasattr(ast, "unparse"):
-        raise RuntimeError("splice requires Python 3.9 or newer")
+        raise RuntimeError("splice and stage require Python 3.9 or newer")
     tree = ast.parse(template, "<quote>")
     # AST traversal can visit all dictionary keys before any of their values.
     slots = [n for n in ast.walk(tree) if isinstance(n, ast.Constant) and n.value is ...]
@@ -129,10 +131,73 @@ def splice(template, *parts):
                 raise ValueError("expected an expression, use a standalone ... for statements")
             return body[0].value
 
-    return quote(ast.unparse(Fill().visit(tree)))
+    return Fill().visit(tree)
 
 
-ns.update(read=read, search=search, edit=edit, shell=shell, quote=quote, splice=splice)
+def splice(template, *parts):
+    """Fill ... in a quote, in source order. Only standalone slots accept statements."""
+    return quote(ast.unparse(_fill(template, parts)))
+
+
+def _generate(template, early, inputs):
+    if isinstance(inputs, str):
+        inputs = (inputs,)
+    if type(inputs) not in (tuple, list) or any(
+        type(name) is not str or not name.isidentifier() or keyword.iskeyword(name)
+        for name in inputs
+    ):
+        raise ValueError("inputs must be Python parameter names")
+    tree = _fill(template, early)
+    if not tree.body or any(isinstance(n, ast.Constant) and n.value is ... for n in ast.walk(tree)):
+        raise ValueError("stage requires a nonempty body with all ... filled")
+
+    # Only a function definition is evaluated here. All user statements, including
+    # imports and calls, stay in its body until the remaining arguments arrive.
+    if isinstance(tree.body[-1], ast.Expr):
+        tree.body[-1] = ast.Return(value=tree.body[-1].value)
+    definition = ast.parse("def generated(): pass")
+    definition.body[0].args.args = [ast.arg(arg=name) for name in inputs]
+    definition.body[0].body = tree.body
+    source = ast.unparse(definition)
+    local = {}
+    exec(compile(source, "<staged>", "exec"), ns, local)
+    program = local["generated"]
+    program.source = source
+    return program
+
+
+def stage(template, *early, inputs=()):
+    """Compile a quote once with early values. Call the result later with inputs."""
+    if activity is None:
+        return _generate(template, early, inputs)
+    start = time.perf_counter()
+    program = _generate(template, early, inputs)
+    activity["generated"] += 1
+    activity["generate_secs"] += time.perf_counter() - start
+
+    @functools.wraps(program)
+    def invoke(*args, **kwargs):
+        stats = activity
+        if stats is None:
+            return program(*args, **kwargs)
+        stats["executed"] += 1
+        # Time nested invocations once. A program can itself generate code.
+        if stats["running"]:
+            return program(*args, **kwargs)
+        stats["running"] = True
+        generated_before = stats["generate_secs"]
+        start = time.perf_counter()
+        try:
+            return program(*args, **kwargs)
+        finally:
+            elapsed = time.perf_counter() - start
+            stats["execute_secs"] += elapsed - (stats["generate_secs"] - generated_before)
+            stats["running"] = False
+
+    return invoke
+
+
+ns.update(read=read, search=search, edit=edit, shell=shell, quote=quote, splice=splice, stage=stage)
 
 
 def run(code):
@@ -149,6 +214,9 @@ def run(code):
 
 for line in proto_in:
     req = json.loads(line)
+    activity = None
+    if req.get("staged"):
+        activity = dict(generated=0, executed=0, generate_secs=0.0, execute_secs=0.0, running=False)
     ok = True
     with tempfile.TemporaryFile(mode="w+b") as out:
         saved = os.dup(1), os.dup(2)
@@ -180,5 +248,8 @@ for line in proto_in:
             os.close(saved[1])
         out.seek(0)
         output = out.read().decode("utf-8", "replace")
-    proto_out.write(json.dumps({"output": output, "ok": ok}) + "\n")
+    response = {"output": output, "ok": ok}
+    if activity and (activity["generated"] or activity["executed"]):
+        response["computation"] = {k: v for k, v in activity.items() if k != "running"}
+    proto_out.write(json.dumps(response) + "\n")
     proto_out.flush()

@@ -11,6 +11,7 @@ pub struct Args {
     pub mode: execution::Mode,
     pub resume: Option<String>,
     pub staged: bool,
+    pub phased: bool,
     pub verify: Option<String>,
     pub budget: Option<f64>,
     pub tokens: Option<u64>,
@@ -46,7 +47,8 @@ execution:
   --sandbox             Linux Bubblewrap, writable project, no network
   --readonly            Linux Bubblewrap, read-only project, no network
   --ask                 ask before each Python call
-  --staged              inspect, implement and verify with per-stage usage
+  --staged              specialize Python on early inputs and profile generated functions
+  --phased              inspect, implement and verify with per-phase usage
   --verify <command>    check completion, allow one repair after a failure
   --budget <usd>        stop at a reported dollar threshold (priced models only)
   --token-budget <n>    stop at a total token threshold, including cache
@@ -114,6 +116,7 @@ pub fn parse_args() -> Result<Args, String> {
             "--stream" => a.stream = true,
             "--ask" => a.ask = true,
             "--staged" => a.staged = true,
+            "--phased" => a.phased = true,
             "--sandbox" | "--readonly" => {
                 if a.mode != execution::Mode::Host {
                     return Err("choose one sandbox mode".into());

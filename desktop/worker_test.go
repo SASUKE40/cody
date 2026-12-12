@@ -55,7 +55,7 @@ func TestDesktopConversation(t *testing.T) {
 			return
 		}
 		n := count.Add(1)
-		// Staged prompts keep the first two handoffs out of the text stream.
+		// Phased prompts keep the first two handoffs out of the text stream.
 		if r.URL.Path != "/v1/chat/completions" || body.Model != "local/test" || body.Stream != (n != 9 && n != 10) {
 			t.Error("unexpected model request")
 		}
@@ -70,10 +70,11 @@ func TestDesktopConversation(t *testing.T) {
 			t.Error("saved conversation missing")
 		}
 		code := map[int32]string{
-			1: "import os\nassert not os.getenv('CODY_API_KEY')\nx = 41\nprint(x)",
-			3: "print(x + 1)",
-			5: "open('denied', 'w')",
-			8: "open('cancelled', 'w')",
+			1:  "import os\nassert not os.getenv('CODY_API_KEY')\nx = 41\nprint(x)",
+			3:  "print(x + 1)",
+			5:  "open('denied', 'w')",
+			8:  "open('cancelled', 'w')",
+			12: "scale = stage(quote('x * ...'), 6, inputs='x')\nprint(scale(7))",
 		}[n]
 		msg := map[string]any{"role": "assistant", "content": "Finished."}
 		reason := "stop"
@@ -97,6 +98,7 @@ func TestDesktopConversation(t *testing.T) {
 	run := func(task, expected string) {
 		t.Helper()
 		var output, delta string
+		var profiled bool
 		result, err := d.prompt(ctx, settings, task, func(line string) error {
 			var event struct {
 				Method string
@@ -118,11 +120,16 @@ func TestDesktopConversation(t *testing.T) {
 				output = strings.TrimSpace(event.Params.Output)
 			case "delta":
 				delta += event.Params.Text
+			case "computation":
+				profiled = true
 			}
 			return nil
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if settings.Staged != profiled {
+			t.Fatalf("%s: expected profiling %t, got %t", task, settings.Staged, profiled)
 		}
 		if !validID(result.Session) || (settings.Session != "" && settings.Session != result.Session) || output != expected {
 			t.Fatalf("%s: result %+v, output %q", task, result, output)
@@ -153,9 +160,9 @@ func TestDesktopConversation(t *testing.T) {
 	settings.Key = ""
 	run("resume", "")
 	run("cancel", "Cancelled by user.")
-	settings.Staged = true
+	settings.Phased = true
 	var stages []string
-	result, err := d.prompt(ctx, settings, "staged task", func(line string) error {
+	result, err := d.prompt(ctx, settings, "phased task", func(line string) error {
 		var event struct {
 			Method string
 			Params struct{ Stage string }
@@ -169,13 +176,19 @@ func TestDesktopConversation(t *testing.T) {
 		return nil
 	})
 	if err != nil || strings.Join(stages, ",") != "inspect,implement,verify" || len(result.Stages) != 3 {
-		t.Fatalf("staged results: %v %v %v", err, stages, result)
+		t.Fatalf("phased results: %v %v %v", err, stages, result)
 	}
 	for i, usage := range result.Stages {
 		if usage.Stage != stages[i] || usage.Input != 10 || usage.Output != 3 || usage.Elapsed <= 0 || usage.Cost != nil {
 			t.Fatalf("stage usage: %+v", usage)
 		}
 	}
+	if err := d.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	settings.Phased = false
+	settings.Staged = true
+	run("stage a function", "42")
 	for _, name := range []string{"denied", "cancelled"} {
 		if _, err := os.Stat(filepath.Join(d.folder, name)); !os.IsNotExist(err) {
 			t.Fatal("unexpected file", name)

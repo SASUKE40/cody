@@ -74,27 +74,30 @@ Sandbox modes require Linux, Bubblewrap (`bwrap`), available user namespaces and
 
 ## Checks and limits
 
-```sh
-cody --staged --verify "cargo test --locked" "Fix the parser"
-```
-
 ### Staged computation
 
-Enable `--staged` or select **Inspect, implement, verify** in Desktop settings. Each stage uses the same conversation, Python interpreter and `code` tool.
+Inside `code`, use `stage` to generate a Python function from the values you know now. Call it later with the remaining data. The function compiles once and stays in the current Python interpreter.
 
-| Stage | Result |
-| --- | --- |
-| Inspect | Relevant evidence and a proposed approach |
-| Implement | Requested changes and a short handoff |
-| Verify | Checks, remaining issues and the final answer |
+```python
+# The CSV header is known first.
+header = ["id", "score"]
+score = stage(quote("int(row[...])"), header.index("score"), inputs="row")
+print(score.source)
+# def generated(row):
+#     return int(row[1])
+```
 
-Each stage takes at least one model turn. A reply without a tool call advances the stage. Only verification returns an answer. A failed `--verify` command returns to implementation once, followed by another verification. Inspection relies on instructions. Use `--readonly` to enforce a read-only workspace and skip implementation.
+```python
+# Rows arrive in a later call.
+score(["a", "41"])  # 41
+score(["b", "42"])  # 42
+```
 
-Staged `--verify` commands get a fresh Python bytecode cache for each check unless you set `PYTHONPYCACHEPREFIX`.
+`stage(template, *early, inputs=())` fills `...` using the same rules as `splice`. Pass one input name or a tuple of names. The body runs only when called and returns its last expression. Other names resolve in the live Python session. Use `print(score.source)` to review the generated code. A worker restart clears generated functions.
 
-Budgets and turn limits span all stages. Resuming unfinished work restores the current stage with a fresh interpreter and fresh counters. By default Cody continues to use a single loop without stage boundaries.
+`stage` works by default on Python 3.9+. Use `--staged` or **Staged Python** in Desktop to encourage specialization and measure it. A simple task can still finish in one turn.
 
-Open **Stage usage** in Desktop or read the terminal summary. Each visit, including a repair, has its own entry in `summary.json` under `stages` and in the Harbor trajectory under `final_metrics.extra.stages`. Elapsed time includes model calls, approvals and execution. JSON counters separate uncached input, cache reads, cache writes and output. Costs are estimates in USD and are `null` for unpriced models.
+**Stage usage** shows Python generation and execution time. Tokens and estimated cost cover the whole model turn. A turn that does both gets one `mixed` record. Unrelated turns count only toward run totals. See `summary.json` under `computations` and Harbor under `final_metrics.extra.computations`.
 
 ### Quote and splice
 
@@ -110,6 +113,18 @@ exec(check)
 Use `eval` for an expression. Only quote trusted code. Plain strings, bytes, integers, finite floats, booleans and `None` become literals. A standalone `...` can take a whole block of statements. Each splice fills only the original template, so an inserted quote can supply placeholders for the next splice.
 
 `splice` uses Python 3.9+ syntax trees. It preserves expression grouping and can change formatting or drop comments. Quotes live in the current interpreter and share its permissions.
+
+### Workflow phases
+
+Use `--phased` or **Inspect, implement, verify** in Desktop for the three-phase agent workflow previously selected by `--staged`. These settings are independent.
+
+```sh
+cody --phased --verify "cargo test --locked" "Fix the parser"
+```
+
+Each phase shares the conversation, Python worker and limits. A reply without a tool call advances to the next phase. Only verification returns the final answer. A failed check allows one repair. Inspection relies on instructions. Use `--readonly` to enforce a read-only workspace and skip implementation.
+
+**Phase usage** includes model calls, approvals and execution. Each phase appears in `summary.json` under `stages` and Harbor under `final_metrics.extra.stages`. Resuming restores the current phase with a fresh interpreter and counters. With either flag, `--verify` uses a fresh Python bytecode cache unless you set `PYTHONPYCACHEPREFIX`.
 
 ### Limits
 
@@ -150,7 +165,7 @@ Run `cody --rpc --stream` with provider settings in the environment. Send one JS
 {"jsonrpc":"2.0","id":1,"method":"prompt","params":{"text":"Run the tests"}}
 ```
 
-While busy, use `steer` with `params.text` or `cancel` with no parameters. Use `status` for the busy flag. Requests are processed at action boundaries. Notifications include `delta` (streamed text), `tool` and `verify`. In staged mode, `stage` notifications carry `params.stage` and `params.turn`. Only the verification stage streams text. Closing stdin ends the session after the active prompt. Use `--session` or `--continue` for saved state. The interactive session picker is terminal-only.
+While busy, use `steer` with `params.text` or `cancel` with no parameters. Use `status` for the busy flag. Requests are processed at action boundaries. Notifications include `delta` (streamed text), `tool` and `verify`. With `--staged`, a `computation` notification reports the turn, generated and executed counts, times, tokens and cost. With `--phased`, `stage` notifications carry `params.stage` and `params.turn`. Only the verification phase streams text in that workflow. Closing stdin ends the session after the active prompt. Use `--session` or `--continue` for saved state. The interactive session picker is terminal-only.
 
 [Cody Desktop](../desktop/README.md) uses `--providers-json` for presets and credential availability, then `--rpc --stream --ask` for chat. With `--ask`, the engine sends an `approval` notification containing `params.code` and a unique `params.token`. Review the code and return that token with a boolean decision.
 
@@ -181,6 +196,7 @@ export ANTHROPIC_API_KEY=...
 eval/run.sh
 ATTEMPTS=10 eval/run.sh --ak effort=xhigh
 ATTEMPTS=1 eval/run.sh --ak staged=true
+ATTEMPTS=1 eval/run.sh --ak phased=true
 
 # With GEMINI_API_KEY configured
 MODEL=gemini/gemini-flash-latest eval/run.sh

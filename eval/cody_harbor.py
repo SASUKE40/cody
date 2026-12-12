@@ -66,7 +66,10 @@ def forwarded_env(provider: str, extra: dict[str, str]) -> dict[str, str]:
 
 class CodyOptions(InstalledAgentOptions):
     staged: Annotated[bool, Cli("--staged")] = Field(
-        default=False, description="Run inspection, implementation and verification with per-stage usage."
+        default=False, description="Specialize Python on early inputs and profile generated functions."
+    )
+    phased: Annotated[bool, Cli("--phased")] = Field(
+        default=False, description="Run inspection, implementation and verification with per-phase usage."
     )
     effort: Annotated[str | None, Cli("--effort")] = Field(
         default=None, description="auto|low|medium|high|xhigh|max (Cody's default is auto)."
@@ -175,6 +178,8 @@ class Cody(BaseInstalledAgent):
         }
         if stages := extra.get("stages") or summary.get("stages"):
             context.metadata["stages"] = stages
+        if computations := extra.get("computations") or summary.get("computations"):
+            context.metadata["computations"] = computations
 
     def _trajectory(self) -> Trajectory | None:
         path = self.logs_dir / "trajectory.json"

@@ -405,7 +405,129 @@ fn stage_names(summary: &Value) -> Vec<&str> {
 }
 
 #[test]
-fn staged_handoffs_share_one_worker_and_account_for_every_turn() {
+fn staged_computation_generates_once_and_runs_on_later_data() {
+    let generate = r#"
+from pathlib import Path
+columns = ['id', 'score']
+score = stage(quote("int(read(path).split(',')[...])"), columns.index('score'), inputs='path')
+columns.clear()
+assert not Path('row').exists()
+print(score.source)
+"#;
+    let execute = r#"
+Path('row').write_text('a,41')
+assert score('row') == 41
+Path('row').write_text('b,42')
+score(path='row')
+"#;
+    let dir = tempdir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let (addr, seen) = serve(vec![tool_use("generate", generate), tool_use("execute", execute), final_reply()]);
+    let out = agent(".cody", &addr).current_dir(&dir).args(["--staged", "--stream", "score"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for (_, req) in requests.iter() {
+        let system = req["system"][0]["text"].as_str().unwrap();
+        assert!(system.contains("stage(template") && !system.contains("Inspection stage"));
+        assert_eq!(req["stream"], true);
+        assert_eq!(req["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(req["tools"][0]["name"], "code");
+    }
+    let source = tool_result_text(&requests[1].1);
+    assert!(source.contains("def generated(path)") && source.contains("split(',')[1]"), "{source}");
+    assert!(tool_result_text(&requests[2].1).contains("42\\n"));
+    let state = format!("{dir}/.cody");
+    let summary = read_run(&state, "summary");
+    assert!(summary.get("stages").is_none());
+    let records = summary["computations"].as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["stage"], "generate");
+    assert_eq!(records[0]["generated"], 1);
+    assert_eq!(records[0]["executed"], 0);
+    assert_eq!(records[1]["stage"], "execute");
+    assert_eq!(records[1]["generated"], 0);
+    assert_eq!(records[1]["executed"], 2);
+    assert!(records[0]["generate_secs"].as_f64().unwrap() > 0.0);
+    assert!(records[1]["execute_secs"].as_f64().unwrap() > 0.0);
+    let trace = read_run(&state, "trajectory");
+    assert_eq!(trace["final_metrics"]["extra"]["computations"], summary["computations"]);
+    for (i, record) in records.iter().enumerate() {
+        let step = &trace["steps"][i + 2];
+        assert_eq!(record, &step["extra"]["computation"]);
+        assert_eq!(record["cost_usd"], step["metrics"]["cost_usd"]);
+        assert_eq!(record["input_tokens"], 100);
+        assert_eq!(record["cache_read_input_tokens"], 1000);
+        assert_eq!(record["cache_creation_input_tokens"], 10);
+        assert_eq!(record["output_tokens"], 50);
+    }
+}
+
+#[test]
+fn staged_programs_accept_spliced_blocks_and_bind_late_arguments_as_data() {
+    let code = r#"
+events = []
+def specialize(rate):
+    body = splice(quote("events.append(label)\namount * ..."), rate * 2)
+    return stage(body, inputs=('amount', 'label'))
+calculate = specialize(3)
+assert events == [] and 'generated' not in globals()
+assert calculate(7, label="events.clear()") == 42
+assert events == ["events.clear()"] and 'amount' not in globals()
+for call in [lambda: calculate(1), lambda: calculate(1, 'a', 'b')]:
+    try:
+        call()
+    except TypeError:
+        continue
+    raise AssertionError("late input missing or unexpected")
+for bad in [lambda: stage('x'), lambda: stage(quote('...')),
+            lambda: stage(quote('...'), quote('...')), lambda: stage(quote('')),
+            lambda: stage(quote('x'), inputs='x=events.clear()')]:
+    try:
+        bad()
+    except (TypeError, ValueError):
+        continue
+    raise AssertionError("invalid program accepted")
+assert events == ["events.clear()"]
+stage(quote("..."), "events.clear()")()
+"#;
+    let state = tempdir();
+    let (addr, seen) = serve(vec![tool_use("compose", code), final_reply()]);
+    let out = agent(&state, &addr).arg("specialize").output().unwrap();
+    assert!(out.status.success());
+    let result = tool_result_text(&seen.lock().unwrap()[1].1);
+    assert!(result.contains(r#""content":"'events.clear()'\n""#), "{result}");
+    assert!(read_run(&state, "summary").get("computations").is_none());
+}
+
+#[test]
+fn staged_mixed_turn_is_charged_once_and_does_not_force_handoffs() {
+    let mut message = tool_use("build", "f = stage(quote('x + ...'), 1, inputs='x')");
+    let call = tool_use("apply", "[f(i) for i in range(3)]");
+    message["content"].as_array_mut().unwrap().push(call["content"][1].clone());
+    let (addr, seen) = serve(vec![message, final_reply()]);
+    let state = tempdir();
+    let out = agent(&state, &addr).args(["--staged", "--max-turns", "2", "run"]).output().unwrap();
+    assert!(out.status.success());
+    assert!(tool_result_text(&seen.lock().unwrap()[1].1).contains("[1, 2, 3]"));
+    let summary = read_run(&state, "summary");
+    let records = summary["computations"].as_array().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["stage"], "mixed");
+    assert_eq!(records[0]["executed"], 3);
+    assert_eq!(records[0]["generated"], 1);
+    assert_eq!(summary["turns"], 2);
+    assert_eq!(summary["input_tokens"], 120);
+    assert_eq!(records[0]["input_tokens"], 100);
+    let (addr, seen) = serve(vec![final_reply()]);
+    let out = agent(&state, &addr).args(["--staged", "simple question"]).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(read_run(&state, "summary").get("computations").is_none());
+}
+
+#[test]
+fn phased_handoffs_share_one_worker_and_account_for_every_turn() {
     let reply = |text: &str| {
         let mut r = final_reply();
         r["content"][0]["text"] = json!(text);
@@ -420,7 +542,7 @@ fn staged_handoffs_share_one_worker_and_account_for_every_turn() {
         reply("Verified 42"),
     ]);
     let state = tempdir();
-    let out = agent(&state, &addr).args(["--staged", "--stream", "double it"]).output().unwrap();
+    let out = agent(&state, &addr).args(["--phased", "--stream", "double it"]).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Verified 42");
@@ -467,7 +589,7 @@ fn staged_handoffs_share_one_worker_and_account_for_every_turn() {
 }
 
 #[test]
-fn quoted_checks_can_be_composed_across_stages_and_run_explicitly() {
+fn quoted_checks_can_be_composed_across_phases_and_run_explicitly() {
     let (addr, seen) = serve(vec![
         tool_use("inspect", "events = []\nblock = quote(\"events.append(value)\\nassert value == 42\")"),
         final_reply(),
@@ -477,7 +599,7 @@ fn quoted_checks_can_be_composed_across_stages_and_run_explicitly() {
         final_reply(),
     ]);
     let state = tempdir();
-    let out = agent(&state, &addr).args(["--staged", "compose a check"]).output().unwrap();
+    let out = agent(&state, &addr).args(["--phased", "compose a check"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let requests = seen.lock().unwrap();
     let tools = requests[0].1["tools"].as_array().unwrap();
@@ -536,13 +658,13 @@ fn invalid_quotes_and_splices_fail_without_running_fragments() {
 }
 
 #[test]
-fn staged_verification_allows_one_repair_and_skips_intermediate_checks() {
+fn phased_verification_allows_one_repair_and_skips_intermediate_checks() {
     let (addr, seen) = serve(vec![final_reply(); 5]);
     let dir = tempdir();
     std::fs::create_dir_all(&dir).unwrap();
     let out = agent(".cody", &addr)
         .current_dir(&dir)
-        .args(["--staged", "--verify", "echo check >> attempts; exit 1", "run"])
+        .args(["--phased", "--verify", "echo check >> attempts; exit 1", "run"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(4));
@@ -556,7 +678,7 @@ fn staged_verification_allows_one_repair_and_skips_intermediate_checks() {
 }
 
 #[test]
-fn staged_python_verification_sees_same_size_repairs_with_the_same_timestamp() {
+fn phased_python_verification_sees_same_size_repairs_with_the_same_timestamp() {
     let dir = tempdir();
     std::fs::create_dir_all(&dir).unwrap();
     let write =
@@ -572,7 +694,7 @@ fn staged_python_verification_sees_same_size_repairs_with_the_same_timestamp() {
     ]);
     let out = agent(".cody", &addr)
         .current_dir(&dir)
-        .args(["--staged", "--verify", "python3 -c 'import calc; assert calc.value == 1'", "fix"])
+        .args(["--phased", "--verify", "python3 -c 'import calc; assert calc.value == 1'", "fix"])
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -583,10 +705,10 @@ fn staged_python_verification_sees_same_size_repairs_with_the_same_timestamp() {
 }
 
 #[test]
-fn staged_resume_picks_up_at_the_next_stage_and_keeps_limits_global() {
+fn phased_resume_picks_up_at_the_next_stage_and_keeps_limits_global() {
     let state = tempdir();
     let (addr, seen) = serve(vec![final_reply(); 3]);
-    let first = agent(&state, &addr).args(["--staged", "--max-turns", "1", "task"]).output().unwrap();
+    let first = agent(&state, &addr).args(["--phased", "--max-turns", "1", "task"]).output().unwrap();
     assert_eq!(first.status.code(), Some(3));
     assert!(first.stdout.is_empty());
     assert_eq!(stage_names(&read_run(&state, "summary")), ["inspect"]);
@@ -597,7 +719,7 @@ fn staged_resume_picks_up_at_the_next_stage_and_keeps_limits_global() {
 
     let (addr, seen) = serve(vec![done(), done()]);
     let out = cody(&state)
-        .args(["--base-url", &addr, "--model", "local", "--staged", "--token-budget", "50", "task"])
+        .args(["--base-url", &addr, "--model", "local", "--phased", "--token-budget", "50", "task"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(3));
@@ -610,11 +732,11 @@ fn staged_resume_picks_up_at_the_next_stage_and_keeps_limits_global() {
 }
 
 #[test]
-fn staged_chat_reports_neon_cost_and_rpc_progress() {
+fn phased_chat_reports_neon_cost_and_rpc_progress() {
     use std::process::Stdio;
     let (addr, _) = serve(vec![done(), done(), done()]);
     let mut child = cody(&tempdir())
-        .args(["--base-url", &addr, "--model", "gemini-4-neon", "--staged", "--rpc"])
+        .args(["--base-url", &addr, "--model", "gemini-4-neon", "--phased", "--rpc"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -736,7 +858,8 @@ assert os.path.isfile(context_path)
 assert not os.path.exists("/home/agent")
 assert socket.if_nameindex() == [(1,"lo")]
 try:
-    exec(splice(quote("open(..., 'w').write('ok')"), "created"))
+    write = stage(quote("open(..., 'w').write(data)"), "created", inputs="data")
+    write("ok")
     print("allowed")
 except PermissionError:
     print("protected")
@@ -752,7 +875,7 @@ except OSError as error:
         let out = agent(".cody", &addr)
             .current_dir(&dir)
             .env("PRIVATE_TEST_VALUE", "secret")
-            .args([mode, "--staged", "check"])
+            .args([mode, "--phased", "--staged", "check"])
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -760,6 +883,7 @@ except OSError as error:
         let stages = stage_names(&summary);
         assert_eq!(stages.contains(&"implement"), mode == "--sandbox");
         assert_eq!(stages.last(), Some(&"verify"));
+        assert_eq!(summary["computations"][0]["stage"], "mixed");
         let text = tool_result_text(&seen.lock().unwrap()[1].1);
         assert!(text.contains(if mode == "--readonly" { "protected" } else { "allowed" }), "{text}");
         assert_eq!(std::path::Path::new(&dir).join("created").exists(), mode == "--sandbox");

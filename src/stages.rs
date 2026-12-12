@@ -1,5 +1,5 @@
-//! Optional stage boundaries in the existing agent loop. All stages share
-//! the same conversation, Python worker, approval policy and run limits.
+//! Agent workflow phases and usage accounting. Python program staging runs
+//! independently inside the worker and never advances a workflow phase.
 use crate::{Price, Totals};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -65,6 +65,7 @@ struct Record {
 pub struct Run {
     pub total: Totals,
     records: Vec<Record>,
+    pub computations: Vec<Value>,
 }
 
 impl Run {
@@ -122,6 +123,9 @@ impl Run {
     }
 
     pub fn include_stages(&self, extra: &mut Value, priced: bool) {
+        if !self.computations.is_empty() {
+            extra["computations"] = json!(self.computations);
+        }
         if !self.records.is_empty() {
             extra["stages"] = self
                 .records

@@ -67,7 +67,7 @@ impl Session {
         }
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         let resumed = args.resume.is_some();
-        let mut stage = args.staged.then_some(Stage::Inspect);
+        let mut stage = args.phased.then_some(Stage::Inspect);
         let mut verification_failed = false;
         let (id, task, mut history) = if let Some(prefix) = &args.resume {
             let ids = list(&args.state_dir)?;
@@ -85,7 +85,7 @@ impl Session {
             }
             if let Some(name) = v["stage"].as_str() {
                 stage = Some(Stage::restore(name)?);
-                args.staged = true;
+                args.phased = true;
                 verification_failed = v["verification_failed"] == true;
             }
             if args.provider.is_none() && args.model.is_none() && args.base_url.is_none() {

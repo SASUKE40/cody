@@ -10,7 +10,7 @@ let project = {}, sessions = [], providers = [], session = "", busy = false, act
 let status = null, reply = null;
 // Steering notes the engine has not accepted yet, by request ID.
 const notes = new Map(), answered = new Map();
-let settings = { provider: "", model: "", key: "", baseURL: "", staged: false };
+let settings = { provider: "", model: "", key: "", baseURL: "", staged: false, phased: false };
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -93,6 +93,7 @@ function preferences() {
   $("#provider").value = settings.provider;
   if (!$("#provider").value) $("#provider").value = providers[0].name;
   $("#staged").checked = !!settings.staged;
+  $("#phased").checked = !!settings.phased;
   fillProvider();
   $("#notice").textContent = active ? "Saving restarts Python." : "Keys stay in memory.";
   dialog.showModal();
@@ -108,7 +109,8 @@ $("#close").onclick = () => dialog.close();
 dialog.onclose = () => { $("#key").value = ""; };
 $("#preferences").onsubmit = async e => {
   e.preventDefault();
-  const next = { provider: $("#provider").value, model: $("#modelID").value.trim(), staged: $("#staged").checked,
+  const next = { provider: $("#provider").value, model: $("#modelID").value.trim(),
+    staged: $("#staged").checked, phased: $("#phased").checked,
     key: $("#key").value.trim(), baseURL: $("#endpoint").hidden ? "" : $("#baseURL").value.trim() };
   if (!next.model) return $("#modelID").focus();
   if (next.provider === "custom") {
@@ -292,15 +294,19 @@ function output(panel, text, failed) {
   panel.open = failed;
 }
 
-function stageUsage(stages) {
+function stageUsage(title, stages) {
   const panel = element("details", "stage-usage");
-  panel.append(element("summary", "", "Stage usage"));
+  panel.append(element("summary", "", title));
   for (const s of stages) {
     const tokens = s.input_tokens + s.cache_read_input_tokens + s.cache_creation_input_tokens + s.output_tokens;
     const cost = s.cost_usd == null ? "" : " · $" + s.cost_usd.toFixed(6);
     const row = element("div", "row");
-    row.append(element("span", "", label(s.stage)),
-      element("span", "", s.elapsed_secs.toFixed(2) + "s · " + tokens.toLocaleString() + " tokens" + cost));
+    const timing = s.elapsed_secs != null ? label(s.stage) + " · " + s.elapsed_secs.toFixed(2) + "s" : [
+      s.generated && "Generate ×" + s.generated + " · " + (1000 * s.generate_secs).toFixed(3) + "ms",
+      s.executed && "Run ×" + s.executed + " · " + (1000 * s.execute_secs).toFixed(3) + "ms",
+    ].filter(Boolean).join(" / ");
+    row.append(element("span", "", timing),
+      element("span", "", tokens.toLocaleString() + " tokens" + cost));
     panel.append(row);
   }
   messages.append(panel);
@@ -426,6 +432,7 @@ async function send() {
   bottom();
   reply = null;
   let panel, stageCount = 0, progress = "Thinking…";
+  const computations = [];
   const channel = window.mygo.channel(line => {
     const {method,params} = JSON.parse(line);
     const scroll = $("#scroll");
@@ -434,6 +441,8 @@ async function send() {
       stageCount++;
       progress = label(params.stage) + "…";
       status.textContent = progress;
+    } else if (method === "computation") {
+      computations.push(params);
     } else if (method === "delta") {
       if (!reply) {
         reply = element("div", "answer");
@@ -477,7 +486,8 @@ async function send() {
       if (!reply) messages.append(reply = element("div", "answer"));
       answer(reply, result.final_message);
     }
-    if (stageCount && result.stages?.length) stageUsage(result.stages.slice(-stageCount));
+    if (computations.length) stageUsage("Stage usage", computations);
+    if (stageCount && result.stages?.length) stageUsage("Phase usage", result.stages.slice(-stageCount));
     if (active) {
       const tokens = result.input_tokens + (result.cache_read_input_tokens || 0) + (result.cache_creation_input_tokens || 0) + result.output_tokens;
       $("#usage").textContent = tokens.toLocaleString() + " tokens";

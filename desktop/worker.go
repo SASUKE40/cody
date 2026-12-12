@@ -23,6 +23,7 @@ type Settings struct {
 	Key      string `json:"key"`
 	Session  string `json:"session"`
 	Staged   bool   `json:"staged"`
+	Phased   bool   `json:"phased"`
 }
 
 type StageUsage struct {
@@ -84,6 +85,9 @@ func (d *Desktop) start(s Settings) (*worker, error) {
 	args := []string{"--rpc", "--stream", "--ask", "--provider", p.Name, "--model", s.Model}
 	if s.Staged {
 		args = append(args, "--staged")
+	}
+	if s.Phased {
+		args = append(args, "--phased")
 	}
 	if p.Name == "custom" {
 		if s.BaseURL == "" {

@@ -147,7 +147,7 @@ fn tool_def(timeout: u64) -> Value {
     Use search(pattern, path='.', limit=10) for up to limit regex matches, read(path, start=1, end=None) for inclusive lines, \
     edit(path, old, new) for one exact replacement and shell(command, *, check=True, timeout=None) to print output and raise on failure. \
     quote(source) holds Python without running it. splice(quote('assert ... == ...'), quote('x + 1'), 42) fills ... with code or scalar literals. \
-Use standalone ... for statements. Run explicitly with exec or eval.
+    Use standalone ... for statements. f = stage(quote('x * ...'), 3, inputs='x') compiles once. Inspect f.source and call f(4) for 12.
 
 Large or repeated results are abbreviated. Use context_path to inspect omitted text. This JSON file holds prior user and assistant messages \
     as content blocks. Outputs over {OUTPUT_LIMIT} characters include a file reference when saved. \
@@ -264,6 +264,14 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         if args.mode == execution::Mode::ReadOnly {
             system.push_str(" Read-only. Report findings without attempting changes.");
         }
+    }
+    if args.staged {
+        system.push_str(
+            "\nUse staged computation when inputs arrive at different times. Compute known values early, \
+            specialize a quoted Python body with stage(template, *early, inputs=('x', 'y')), then call the generated \
+            function with the remaining data. Reuse it across calls. Its last expression is returned. \
+            Keep ordinary one-off work direct.",
+        );
     }
     if args.verify.is_some() {
         system.push_str("\nA separate verification command runs after your proposed final reply. Repair any check failures reported back to you.");
@@ -539,7 +547,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             }
             if let Some(command) = &args.verify {
                 ui::event(args.rpc, "verify", json!({"turn":turn}));
-                let check = py.verify(command, args.staged);
+                let check = py.verify(command, args.phased || args.staged);
                 let output = clip_output(check.output, &state_dir, &format!("verify-{turn}.txt"));
                 append_jsonl(&trajectory, &json!({"type":"verification","turn":turn,"passed":!check.is_error,"output":output}));
                 step["extra"]["verified"] = json!(!check.is_error);
@@ -555,7 +563,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
                         return Ok(4);
                     }
                     session.verification_failed = true;
-                    if args.staged && !readonly {
+                    if args.phased && !readonly {
                         session.stage = Some(Stage::Implement);
                     }
                     run.end_stage(priced);
@@ -576,7 +584,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             context::note(&mut session.history, &next);
             atif.push("user", json!({"message":next}));
             workload = Workload::new(&next);
-            session.stage = args.staged.then_some(Stage::Inspect);
+            session.stage = args.phased.then_some(Stage::Inspect);
             session.verification_failed = false;
             continue;
         }
@@ -589,6 +597,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         // previous checkpoint as uncertain before executing side effects.
         session.pending(&calls).map_err(|e| format!("checkpoint: {e}"))?;
         let mut results = Vec::new();
+        let mut computation = python::Computation::default();
         let mut cancelled = false;
         for (i, call) in calls.iter().enumerate() {
             match ui.poll() {
@@ -601,7 +610,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
                 _ if cancelled || !actions.is_empty() => ("Skipped because the user changed direction.".into(), true),
                 Some(code) if call["name"] == "code" => match if args.ask { ui.approve(code) } else { Ok(true) } {
                     Ok(true) => {
-                        let o = py.run(code);
+                        let o = py.run(code, args.staged.then_some(&mut computation));
                         (o.output, o.is_error)
                     }
                     Ok(false) => ("Permission denied by user.".into(), true),
@@ -649,6 +658,12 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             Err(e) => notes.push(format!("[context file unreadable, history unchanged: {e}]")),
         }
 
+        if let Some(record) = computation.report(turn, &step["metrics"]) {
+            ui::event(args.rpc, "computation", record.clone());
+            append_jsonl(&trajectory, &json!({"type":"computation","turn":turn,"computation":record}));
+            step["extra"]["computation"] = record.clone();
+            run.computations.push(record);
+        }
         workload.rounds += 1;
         if results.iter().any(|r| r["is_error"] == true && r["content"] != "Permission denied by user.") {
             workload.failures += 1;
