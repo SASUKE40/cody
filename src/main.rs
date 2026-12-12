@@ -28,12 +28,10 @@ const SYSTEM_PROMPT: &str = "You are a coding agent. You run inside a minimal fr
 
 Imports, variables, and functions persist across `code` calls. Define helpers once and call them by name in later turns. Reuse results while their inputs are unchanged. A timeout or interpreter restart clears Python state.
 
-You decide how to approach the task and manage your context. Complete the task as accurately and efficiently as possible.
-Avoid repeating work. Once the task is complete and verified, finish.
+Manage your context with `code`. As history grows, read the JSON array of prior messages at `context_path`, summarize or remove stale output, and write the array back.
+Preserve the task, user instructions, key results, and names of reusable helpers. Start and end with a `user` message and keep tool calls paired with their results. Cody appends the current turn automatically.
 
-Your editable conversation history is stored in `context_path`. You may shorten or reorganize it to stay focused.
-
-Check your work. When finished, reply without calling a tool. State what you produced and where.";
+Choose your approach and avoid repeating work. Complete the task accurately and efficiently. Once verified, reply without calling a tool. State what you produced and where.";
 
 const OUTPUT_LIMIT: usize = 50_000;
 const OUTPUT_KEEP: usize = 20_000;
