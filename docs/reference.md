@@ -75,13 +75,53 @@ Sandbox modes require Linux, Bubblewrap (`bwrap`), available user namespaces and
 ## Checks and limits
 
 ```sh
+cody --staged --verify "cargo test --locked" "Fix the parser"
+```
+
+### Staged computation
+
+Enable `--staged` or select **Inspect, implement, verify** in Desktop settings. Each stage uses the same conversation, Python interpreter and `code` tool.
+
+| Stage | Result |
+| --- | --- |
+| Inspect | Relevant evidence and a proposed approach |
+| Implement | Requested changes and a short handoff |
+| Verify | Checks, remaining issues and the final answer |
+
+Each stage takes at least one model turn. A reply without a tool call advances the stage. Only verification returns an answer. A failed `--verify` command returns to implementation once, followed by another verification. Inspection relies on instructions. Use `--readonly` to enforce a read-only workspace and skip implementation.
+
+Staged `--verify` commands get a fresh Python bytecode cache for each check unless you set `PYTHONPYCACHEPREFIX`.
+
+Budgets and turn limits span all stages. Resuming unfinished work restores the current stage with a fresh interpreter and fresh counters. By default Cody continues to use a single loop without stage boundaries.
+
+Open **Stage usage** in Desktop or read the terminal summary. Each visit, including a repair, has its own entry in `summary.json` under `stages` and in the Harbor trajectory under `final_metrics.extra.stages`. Elapsed time includes model calls, approvals and execution. JSON counters separate uncached input, cache reads, cache writes and output. Costs are estimates in USD and are `null` for unpriced models.
+
+### Quote and splice
+
+Inside `code`, use `quote` to keep Python for later and `splice` to fill each `...` in order. Both return source without running it. They work with or without `--staged`.
+
+```python
+actual = quote("read('version.txt').strip()")
+check = splice(quote("assert ... == ..."), actual, "1.0")
+print(check)  # assert read('version.txt').strip() == '1.0'
+exec(check)
+```
+
+Use `eval` for an expression. Only quote trusted code. Plain strings, bytes, integers, finite floats, booleans and `None` become literals. A standalone `...` can take a whole block of statements. Each splice fills only the original template, so an inserted quote can supply placeholders for the next splice.
+
+`splice` uses Python 3.9+ syntax trees. It preserves expression grouping and can change formatting or drop comments. Quotes live in the current interpreter and share its permissions.
+
+### Limits
+
+```sh
 cody --verify "cargo test --locked" --max-turns 12 "Fix the parser"
 cody --model gemini --token-budget 50000 "Review the changes"
 cody --provider anthropic --budget 2 "Explain the test failures"
 ```
 
 - `--verify` runs your shell command in a fresh worker under the same isolation policy when the model proposes a final answer. A failure goes back to the model for one repair attempt. A second failure exits with code 4. Verification and trusted extension startup are user-configured and run without an approval prompt.
-- `--budget` uses the built-in Anthropic pricing table. Use `--token-budget` with other providers. It counts input, output and cache tokens. Both check reported usage after each reply, before executing more tools. The last request may exceed the threshold. These are per-process limits, not provider billing caps. Missing usage or a reached limit exits with code 3. Use `--max-tokens` to limit a single response.
+- `--budget` uses built-in prices for selected Anthropic models and `gemini-4-neon`. For Neon via Gemini or a custom gateway, Cody estimates [Google standard rates](https://ai.google.dev/gemini-api/docs/pricing#gemini-4-neon) of $3 per million input tokens, $0.15 per million cached tokens and $15 per million output tokens. Gateway charges may differ.
+- `--token-budget` works across providers and counts input, output and cache tokens. Both budgets check reported usage after each reply, before executing more tools. The last request may exceed the threshold. Missing usage or a reached limit exits with code 3. Use `--max-tokens` to limit a single response.
 - `--context-tokens` defaults to 64,000 estimated history tokens (three serialized bytes per token). Cody keeps the original task, recent call/result pairs, and excerpts of older work, errors and edits. The model can also shorten `context.json` itself. This heuristic excludes system instructions and cannot guarantee a fit for every model.
 - For successful calls, Cody previews the start and end of outputs above 4,096 characters and folds repeated blocks of at least 512 bytes. The preview points to the original result in `context_path`. Errors bypass this filter. The existing 50,000-character log limit and automatic compaction still apply.
 - On context overflow, Cody retries once if it can shorten the history. Malformed arguments and incomplete responses get one retry without executing partial calls. Usage limits disable retries of malformed replies with unknown charges. Three consecutive output truncations stop the run.
@@ -110,7 +150,7 @@ Run `cody --rpc --stream` with provider settings in the environment. Send one JS
 {"jsonrpc":"2.0","id":1,"method":"prompt","params":{"text":"Run the tests"}}
 ```
 
-While busy, use `steer` with `params.text` or `cancel` with no parameters. Use `status` for the busy flag. Requests are processed at action boundaries. Notifications include `delta` (streamed text), `tool` and `verify`. Closing stdin ends the session after the active prompt. Use `--session` or `--continue` for saved state. The interactive session picker is terminal-only.
+While busy, use `steer` with `params.text` or `cancel` with no parameters. Use `status` for the busy flag. Requests are processed at action boundaries. Notifications include `delta` (streamed text), `tool` and `verify`. In staged mode, `stage` notifications carry `params.stage` and `params.turn`. Only the verification stage streams text. Closing stdin ends the session after the active prompt. Use `--session` or `--continue` for saved state. The interactive session picker is terminal-only.
 
 [Cody Desktop](../desktop/README.md) uses `--providers-json` for presets and credential availability, then `--rpc --stream --ask` for chat. With `--ask`, the engine sends an `approval` notification containing `params.code` and a unique `params.token`. Review the code and return that token with a boolean decision.
 
@@ -140,6 +180,7 @@ Cody runs Terminal-Bench 2.1 tasks with Harbor. The script `eval/run.sh` builds 
 export ANTHROPIC_API_KEY=...
 eval/run.sh
 ATTEMPTS=10 eval/run.sh --ak effort=xhigh
+ATTEMPTS=1 eval/run.sh --ak staged=true
 
 # With GEMINI_API_KEY configured
 MODEL=gemini/gemini-flash-latest eval/run.sh

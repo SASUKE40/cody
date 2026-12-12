@@ -1,5 +1,5 @@
 //! Persist conversation checkpoints, never executable interpreter snapshots.
-use crate::{Args, atif, context, provider::Provider, validate_history};
+use crate::{Args, atif, context, provider::Provider, stages::Stage, validate_history};
 use serde_json::{Value, json};
 use std::{
     fs, io,
@@ -11,6 +11,8 @@ pub struct Session {
     pub task: String,
     pub history: Vec<Value>,
     pub resumed: bool,
+    pub stage: Option<Stage>,
+    pub verification_failed: bool,
     file: PathBuf,
     metadata: Value,
 }
@@ -65,6 +67,8 @@ impl Session {
         }
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         let resumed = args.resume.is_some();
+        let mut stage = args.staged.then_some(Stage::Inspect);
+        let mut verification_failed = false;
         let (id, task, mut history) = if let Some(prefix) = &args.resume {
             let ids = list(&args.state_dir)?;
             let mut matches = ids.iter().filter(|s| s.starts_with(prefix));
@@ -78,6 +82,11 @@ impl Session {
             }
             if v["mode"] != args.mode.name() || v["verify"] != json!(args.verify) || v["ask"] != args.ask {
                 return Err("resume requires the original sandbox, approval and verification options".into());
+            }
+            if let Some(name) = v["stage"].as_str() {
+                stage = Some(Stage::restore(name)?);
+                args.staged = true;
+                verification_failed = v["verification_failed"] == true;
             }
             if args.provider.is_none() && args.model.is_none() && args.base_url.is_none() {
                 args.provider = v["provider"].as_str().map(str::to_owned);
@@ -115,7 +124,7 @@ impl Session {
         let file = folder.join(format!("{id}.json"));
         let metadata = json!({"cwd":cwd,"task":task,"provider":provider.name,"model":provider.model,
                             "mode":args.mode.name(),"verify":args.verify,"ask":args.ask});
-        Ok((Self { id, task, history, resumed, file, metadata }, provider))
+        Ok((Self { id, task, history, resumed, stage, verification_failed, file, metadata }, provider))
     }
 
     pub fn pending(&self, calls: &[Value]) -> io::Result<()> {
@@ -135,6 +144,10 @@ impl Session {
         let f = options.write(true).create_new(true).open(&tmp)?;
         let mut out = self.metadata.clone();
         out["messages"] = json!(self.history);
+        if let Some(stage) = self.stage {
+            out["stage"] = json!(stage.name());
+            out["verification_failed"] = json!(self.verification_failed);
+        }
         if let Some(s) = interrupted {
             out["interrupted"] = json!(s);
         }

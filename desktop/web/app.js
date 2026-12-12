@@ -7,7 +7,7 @@ const messages = $("#messages");
 const dialog = $("dialog");
 const profiles = new Map();
 let project = {}, sessions = [], providers = [], session = "", busy = false, active = false;
-let settings = { provider: "", model: "", key: "", baseURL: "" };
+let settings = { provider: "", model: "", key: "", baseURL: "", staged: false };
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -68,6 +68,7 @@ function fillProvider() {
 function preferences() {
   if (busy || !providers.length) return;
   $("#provider").value = settings.provider;
+  $("#staged").checked = !!settings.staged;
   fillProvider();
   $("#notice").textContent = active ? "Saving restarts Python." : "Keys stay in memory.";
   dialog.showModal();
@@ -83,7 +84,7 @@ $("#close").onclick = () => dialog.close();
 dialog.onclose = () => { $("#key").value = ""; };
 $("#preferences").onsubmit = async e => {
   e.preventDefault();
-  const next = { provider: $("#provider").value, model: $("#modelID").value.trim(),
+  const next = { provider: $("#provider").value, model: $("#modelID").value.trim(), staged: $("#staged").checked,
     key: $("#key").value.trim(), baseURL: $("#endpoint").hidden ? "" : $("#baseURL").value.trim() };
   if (!next.model) return $("#modelID").focus();
   if (next.provider === "custom") {
@@ -206,6 +207,20 @@ function output(panel, text, failed) {
   panel.open = failed;
 }
 
+function stageUsage(stages) {
+  const panel = element("details", "stage-usage");
+  panel.append(element("summary", "", "Stage usage"));
+  for (const s of stages) {
+    const tokens = s.input_tokens + s.cache_read_input_tokens + s.cache_creation_input_tokens + s.output_tokens;
+    const cost = s.cost_usd == null ? "" : " · $" + s.cost_usd.toFixed(6);
+    const row = element("div", "row");
+    row.append(element("span", "", label(s.stage)),
+      element("span", "", s.elapsed_secs.toFixed(2) + "s · " + tokens.toLocaleString() + " tokens" + cost));
+    panel.append(row);
+  }
+  messages.append(panel);
+}
+
 async function openChat(item) {
   if (busy || item.id === session) return;
   const history = JSON.parse(await call("History", item.id));
@@ -225,7 +240,8 @@ async function openChat(item) {
       if (b.type === "text" && typeof b.text === "string") {
         // The CLI interleaves accounting and restart notes with user messages.
         if (msg.role === "user" && (/^\[turn \d+ \| context [\d,]+ tokens \| tokens so far:/.test(b.text) ||
-            b.text.startsWith("Session resumed with a fresh Python interpreter. Files persist,"))) continue;
+            b.text.startsWith("Session resumed with a fresh Python interpreter. Files persist,") ||
+            /^\[Cody\] Begin (implementation|verification)\.$/.test(b.text))) continue;
         if (msg.role === "user") messages.append(element("div", "user", b.text));
         else {
           const node = element("div", "answer");
@@ -273,12 +289,16 @@ async function send() {
   const status = element("div", "status", "Thinking…");
   messages.append(element("div", "user", text), status);
   bottom();
-  let reply, panel;
+  let reply, panel, stageCount = 0, progress = "Thinking…";
   const channel = window.mygo.channel(line => {
     const {method,params} = JSON.parse(line);
     const scroll = $("#scroll");
     const nearEnd = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
-    if (method === "delta") {
+    if (method === "stage") {
+      stageCount++;
+      progress = label(params.stage) + "…";
+      status.textContent = progress;
+    } else if (method === "delta") {
       if (!reply) {
         reply = element("div", "answer");
         messages.insertBefore(reply, status);
@@ -305,7 +325,7 @@ async function send() {
     } else if (method === "tool_result") {
       output(panel, params.output, params.is_error);
       panel = null;
-      status.textContent = "Thinking…";
+      status.textContent = progress;
     }
     if (nearEnd || method === "approval") bottom();
   });
@@ -317,8 +337,11 @@ async function send() {
       if (!reply) messages.append(reply = element("div", "answer"));
       answer(reply, result.final_message);
     }
-    if (active) $("#usage").textContent = (result.input_tokens + result.output_tokens).toLocaleString() + " tokens";
-    else if (result.exit_reason === "cancelled") messages.append(element("div","status","Stopped"));
+    if (stageCount && result.stages?.length) stageUsage(result.stages.slice(-stageCount));
+    if (active) {
+      const tokens = result.input_tokens + (result.cache_read_input_tokens || 0) + (result.cache_creation_input_tokens || 0) + result.output_tokens;
+      $("#usage").textContent = tokens.toLocaleString() + " tokens";
+    } else if (result.exit_reason === "cancelled") messages.append(element("div","status","Stopped"));
     else report(result.exit_reason === "api_error" ? "Provider request failed. Check the model, key and connection." :
       result.exit_reason.replaceAll("_"," "));
   } catch (err) {
