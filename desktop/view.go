@@ -110,16 +110,8 @@ func (a *app) sidebar(bar ui.Reader[ui.TitleBar]) {
 			Tooltip(func() string { return "Cody " + a.update.Get() + " is ready" }).OnClick(a.restart).
 			Style(s.Height(34), s.NoShrink(true), s.Padding(0, 10), s.Margin(0, 0, 10, 0), s.Background(panel), s.BorderWidth(1), s.BorderColor(line), s.Radius(8))
 
-		ui.Row().Style(s.NoShrink(true), s.Justify(s.SpaceBetween), s.Padding(10, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(line)).Children(func() {
+		ui.Row().Style(s.NoShrink(true), s.Padding(10, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(line)).Children(func() {
 			tool("tune", "Settings", tip("Settings", ui.KeyComma), 17).Disabled(a.busy).OnClick(a.preferences)
-			button("Toggle dark mode", func() {
-				ui.Icon(func() *ui.SVG {
-					if a.c.Theme().Dark {
-						return glyphs["sun"]
-					}
-					return glyphs["moon"]
-				}).Style(s.Width(17), s.Height(17))
-			}).Tooltip("Toggle dark mode").OnClick(a.toggleTheme).Style(s.Padding(7), quiet)
 		})
 	})
 }

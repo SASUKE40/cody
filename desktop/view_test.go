@@ -87,8 +87,15 @@ func TestWindow(t *testing.T) {
 	}
 	shot(t, tt, "chat")
 
+	// The window follows the system's appearance. It has no switch of its own.
+	if a.c.Theme().Dark || tt.HasText("Toggle dark mode") {
+		t.Errorf("a light system shows a dark window or a switch: %q", tt.Texts())
+	}
 	tt.SetDark(true)
 	tt.Frame()
+	if !a.c.Theme().Dark {
+		t.Error("a dark system shows a light window")
+	}
 	shot(t, tt, "dark")
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("signals read once: %v", u)

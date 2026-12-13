@@ -155,18 +155,6 @@ func (d *Desktop) Providers() ([]provider, error) {
 // titleBarHeight is the height of the band the view draws under the window buttons.
 const titleBarHeight = 52
 
-// SetTheme makes the window buttons and dialogs match the view: "light", "dark" or "system".
-func (d *Desktop) SetTheme(source string) {
-	switch source {
-	case "light":
-		mygo.Theme.SetSource(mygo.ThemeLight)
-	case "dark":
-		mygo.Theme.SetSource(mygo.ThemeDark)
-	default:
-		mygo.Theme.SetSource(mygo.ThemeSystem)
-	}
-}
-
 func main() {
 	exe, err := os.Executable()
 	if err != nil {

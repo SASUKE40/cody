@@ -70,8 +70,6 @@ type steered struct {
 
 // saved is what the window keeps between runs.
 type saved struct {
-	// Theme is "light", "dark" or empty to follow the system.
-	Theme string `json:"theme,omitempty"`
 	// Closed says the sidebar is closed.
 	Closed bool `json:"closed,omitempty"`
 }
@@ -205,30 +203,10 @@ func (a *app) save() {
 	}
 }
 
-// look gives the window the saved theme, or the system's.
+// look gives the window Cody's colours. The window follows the system's
+// appearance, light or dark.
 func (a *app) look() {
-	switch a.saved.Theme {
-	case "light":
-		a.c.SetTheme(lightTheme)
-	case "dark":
-		a.c.SetTheme(darkTheme)
-	default:
-		a.c.SetTheme(nil)
-		a.c.SetThemes(lightTheme, darkTheme)
-	}
-	if !a.inline {
-		// Keep the window buttons and the system's dialogs in the same appearance.
-		a.d.SetTheme(a.saved.Theme)
-	}
-}
-
-func (a *app) toggleTheme() {
-	a.saved.Theme = "dark"
-	if a.c.Theme().Dark {
-		a.saved.Theme = "light"
-	}
-	a.look()
-	a.save()
+	a.c.SetThemes(lightTheme, darkTheme)
 }
 
 func (a *app) toggleSide() {
