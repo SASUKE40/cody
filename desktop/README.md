@@ -1,6 +1,6 @@
 # Cody Desktop
 
-[MyGo](https://github.com/egoist/mygo) window, bundled Rust engine, one persistent Python tool.
+Native [MyGo](https://mygo.run/) window, bundled Rust engine, one persistent Python tool. MyGo draws the window on the GPU. There is no web view.
 
 ## Run
 
@@ -9,8 +9,8 @@ Download the `cody-desktop` archive for your platform from [Releases](https://gi
 | Platform | Open | Requires |
 | --- | --- | --- |
 | macOS 13+ | `Cody.app` | Apple silicon or Intel |
-| Windows 10/11 | `cody-desktop.exe` | x64, [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) |
-| Linux | `./cody-desktop` | x64 or ARM64, GTK 4.14+, WebKitGTK 6.0 (`libwebkitgtk-6.0-4` on Ubuntu 24.04+) |
+| Windows 10/11 | `cody-desktop.exe` | x64 |
+| Linux | `./cody-desktop` | x64 or ARM64, GTK 4.14+ |
 
 Desktop builds have no publisher certificate or Apple notarization. Your OS may warn or block launch.
 

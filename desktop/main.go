@@ -1,12 +1,10 @@
-// Cody Desktop embeds its local web UI and speaks JSON-RPC to the bundled agent.
+// Cody Desktop draws its own window with MyGo and speaks JSON-RPC to the bundled agent.
 package main
 
 import (
-	"context"
-	"embed"
+	_ "embed"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -15,10 +13,13 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
-//go:embed web
-var assets embed.FS
+// The logo: the window's icon, and the mark beside Cody's replies.
+//
+//go:embed icon.png
+var icon []byte
 
 // The Dock icon: the logo on the rounded square macOS apps share.
 //
@@ -43,6 +44,8 @@ type provider struct {
 	Model      string `json:"model"`
 	Configured bool   `json:"configured"`
 	Optional   bool   `json:"optional"`
+	// SignedIn is what an account's official client reports.
+	SignedIn bool `json:"-"`
 }
 
 type Workspace struct {
@@ -59,8 +62,8 @@ func (d *Desktop) Workspace() Workspace {
 	return Workspace{filepath.Base(d.folder), d.folder}
 }
 
-func (d *Desktop) PickFolder(ctx context.Context) (Workspace, error) {
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: mygo.CallerWindow(ctx), Title: "Open project", Directory: true})
+func (d *Desktop) PickFolder(parent *mygo.Window) (Workspace, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: parent, Title: "Open project", Directory: true})
 	if err != nil || len(paths) == 0 {
 		return Workspace{}, err
 	}
@@ -101,11 +104,11 @@ type Attachment struct {
 	Data []byte `json:"data,omitempty"`
 }
 
-// imageLimit is the largest image read into the page, which shrinks it.
+// imageLimit is the largest image read for a message, which gets a smaller copy.
 const imageLimit = 32 << 20
 
-func (d *Desktop) PickFiles(ctx context.Context) ([]Attachment, error) {
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: mygo.CallerWindow(ctx), Title: "Attach files", Multiple: true})
+func (d *Desktop) PickFiles(parent *mygo.Window) ([]Attachment, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: parent, Title: "Attach files", Multiple: true})
 	if err != nil {
 		return nil, err
 	}
@@ -149,14 +152,10 @@ func (d *Desktop) Providers() ([]provider, error) {
 	return list, nil
 }
 
-func (d *Desktop) Prompt(ctx context.Context, settings Settings, text string, images []string, events *mygo.Channel[string]) (Summary, error) {
-	return d.prompt(ctx, settings, text, images, events.Send)
-}
-
-// titleBarHeight is the height of the page's header (--bar in web/style.css).
+// titleBarHeight is the height of the band the view draws under the window buttons.
 const titleBarHeight = 52
 
-// SetTheme makes the window buttons and dialogs match the page: "light", "dark" or "system".
+// SetTheme makes the window buttons and dialogs match the view: "light", "dark" or "system".
 func (d *Desktop) SetTheme(source string) {
 	switch source {
 	case "light":
@@ -194,31 +193,22 @@ func main() {
 		}
 	}
 
-	web, err := fs.Sub(assets, "web")
-	if err != nil {
-		log.Fatal(err)
-	}
-	icon, err := fs.ReadFile(web, "icon.png")
-	if err != nil {
-		log.Fatal(err)
-	}
+	a := newApp(d)
 	mygo.App.SetName("Cody")
-	mygo.SetFrontend(web)
-	mygo.Bind(d)
 	mygo.App.WhenReady(func() {
-		// The page draws the title bar. The system keeps the window buttons, shadow and edges.
-		w := mygo.NewWindow(mygo.WindowOptions{
-			Title: "Cody", URL: "/", Width: 1180, Height: 780, MinWidth: 720, MinHeight: 520,
+		a.load()
+		// The view draws the title bar. The system keeps the window buttons, shadow and edges.
+		a.win = mygo.NewWindow(mygo.WindowOptions{
+			Title: "Cody", Width: 1180, Height: 780, MinWidth: 720, MinHeight: 520,
 			TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: titleBarHeight,
 			TrafficLightPosition: &mygo.Point{X: 18, Y: (titleBarHeight - 14) / 2},
 			BackgroundColor:      "light-dark(#fcfcfa, #0f1218)",
-			// A right click offers no Inspect Element.
-			Page: mygo.PageOptions{DevTools: mygo.DevToolsDisabled},
+			Content:              ui.View(a.view),
 		})
 		if runtime.GOOS == "darwin" {
 			_ = mygo.App.Dock.SetIcon(dock)
 		} else {
-			_ = w.SetIcon(icon)
+			_ = a.win.SetIcon(icon)
 		}
 	})
 	// Quitting installs a downloaded update, so the next launch runs it.
