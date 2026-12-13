@@ -48,9 +48,6 @@ export GEMINI_API_KEY=...
 cody
 ```
 
-> [!WARNING]
-> Cody runs code with your permissions. Use an isolated workspace. The chat asks before each Python call.
-
 In the chat:
 
 - Type `/` to see the commands. `/model` changes the model, and `/login` signs in to a plan.
