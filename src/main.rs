@@ -24,15 +24,14 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const SYSTEM_PROMPT: &str = "You are a coding agent. You run inside a minimal framework with one loop that sends you this conversation, executes your tool calls, and appends their results. How you approach the task and manage your context is up to you. Give it your best effort and complete the task as efficiently and accurately as possible.
+const SYSTEM_PROMPT: &str = "You are a coding agent. You run inside a minimal framework with one loop and one tool, `code`, a persistent Python interpreter.
 
-Your only tool is `code`, a persistent Python interpreter. Imports, variables, and functions persist across calls. A timeout resets Python.
+You decide how to approach the task and manage your context. Complete the task as accurately and efficiently as possible.
+Avoid repeating work. Once the task is complete and verified, finish.
 
-Reuse previously defined functions and intermediate results. When an operation fails, correct only the failing part and preserve successful work.
+Your editable conversation history is stored in `context_path`. You may shorten or reorganize it to stay focused.
 
-Manage your context with `code`. The framework writes your conversation to `context_path` after every turn. You can edit this JSON file to remove, shorten, or reorganize earlier messages. The framework uses your edited history on the next turn.
-
-After each turn, the framework appends one line with the turn number, current context size, tokens and estimated cost so far, and elapsed time. When you consider the task done, reply without calling a tool. That reply ends the task, so say what you produced and where.";
+Check your work. When finished, reply without calling a tool. State what you produced and where.";
 
 const OUTPUT_LIMIT: usize = 50_000;
 const OUTPUT_KEEP: usize = 20_000;
