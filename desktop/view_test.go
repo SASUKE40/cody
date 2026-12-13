@@ -80,7 +80,6 @@ func TestWindow(t *testing.T) {
 	for i, e := range a.entries.Peek() {
 		e.id = i + 1
 	}
-	a.usage.Set("4,812 tokens")
 	tt.Frame()
 	if !tt.HasText("Why does the upload test fail on CI?") || !tt.HasText("Python · Done") || tt.HasText("What are we building?") {
 		t.Errorf("the conversation does not show: %q", tt.Texts())
@@ -161,31 +160,29 @@ func TestSettingsAndSearch(t *testing.T) {
 	}
 }
 
-func TestApprovalAndFiles(t *testing.T) {
+func TestPythonAndFiles(t *testing.T) {
 	a, tt := window(t)
 	a.running(true)
 	a.event(`{"method":"delta","params":{"text":"I will list the files."}}`)
+	// Python runs without a question: the window shows the call at once.
 	a.event(`{"method":"approval","params":{"token":"t1","code":"import os\nprint(os.listdir())"}}`)
+	a.report(nil)
 	tt.Frame()
-	if !tt.HasText("Run with your permissions?") || !tt.HasText("Allow once") || !a.approving.Peek() {
-		t.Fatalf("the question does not show: %q", tt.Texts())
+	if !tt.HasText("Python") || !tt.HasText("Running Python…") || tt.HasText("Allow once") || tt.HasText("Deny") {
+		t.Fatalf("the call does not show: %q", tt.Texts())
 	}
-	shot(t, tt, "approval")
-	if err := tt.Click("Allow once"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if tt.HasText("Allow once") || !tt.HasText("Running Python…") || a.approving.Peek() {
-		t.Fatalf("after the answer: %q", tt.Texts())
-	}
+	shot(t, tt, "python")
 	a.event(`{"method":"tool_result","params":{"id":"toolu_1","output":"boom","is_error":true}}`)
 	tt.Frame()
 	if !tt.HasText("Python · Error") || !tt.HasText("boom") {
 		t.Fatalf("the result does not show: %q", tt.Texts())
 	}
+	// A call whose task ends before its result is marked as stopped.
+	a.event(`{"method":"approval","params":{"token":"t2","code":"import time\ntime.sleep(60)"}}`)
+	a.report(nil)
 	a.finish(Summary{Reason: "cancelled"}, nil, nil, "", nil)
 	tt.Frame()
-	if !tt.HasText("Stopped") || a.busy.Peek() {
+	if !tt.HasText("Stopped") || !tt.HasText("Python · Stopped") || a.busy.Peek() {
 		t.Fatalf("after the stop: %q", tt.Texts())
 	}
 
@@ -213,7 +210,7 @@ func TestNames(t *testing.T) {
 			t.Errorf("pretty(%q) = %q, not %q", id, got, name)
 		}
 	}
-	if label("xai") != "xAI" || label("groq") != "Groq" || grouped(1234567) != "1,234,567" || grouped(999) != "999" {
+	if label("xai") != "xAI" || label("groq") != "Groq" {
 		t.Error("wrong names")
 	}
 }
@@ -312,16 +309,16 @@ func TestWindowConversation(t *testing.T) {
 
 	tt.Type("What is 6 times 7?")
 	tt.Key(0, ui.KeyEnter)
-	until("question", func() bool { return tt.HasText("Allow once") })
-	if !tt.HasText("print(6 * 7)") || !tt.HasText("Stop task") || !a.busy.Peek() {
-		t.Fatalf("the call does not show: %q", tt.Texts())
+	if !tt.HasText("Stop task") || !a.busy.Peek() {
+		t.Fatalf("the task does not show: %q", tt.Texts())
 	}
-	if err := tt.Click("Allow once"); err != nil {
-		t.Fatal(err)
-	}
+	// Python runs without a question.
 	// The reply comes in a few words at a time.
 	until("answer", func() bool {
-		for _, text := range []string{"What is 6 times 7?", "Python · Done", "The answer is ", "42", "26 tokens", "Send"} {
+		if tt.HasText("Allow once") || tt.HasText("tokens") {
+			t.Fatalf("the window asks or counts: %q", tt.Texts())
+		}
+		for _, text := range []string{"What is 6 times 7?", "Python · Done", "The answer is ", "42", "Send"} {
 			if !tt.HasText(text) {
 				return false
 			}

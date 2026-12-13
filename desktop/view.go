@@ -127,8 +127,6 @@ func (a *app) conversation(bar ui.Reader[ui.TitleBar]) {
 			return s.Padding(0, 14+b.Right, 0, left)
 		})).Children(func() {
 			button("Toggle sidebar", func() { glyph("panel", 17) }).Tooltip("Toggle sidebar").OnClick(a.toggleSide).Style(s.Padding(7))
-			ui.Spacer()
-			ui.Text(a.usage).Style(s.FontSize(12), s.TextColor(muted), s.FontFeatures("tnum"))
 		})
 
 		ui.Show(empty, func() {}, func() {
@@ -235,8 +233,8 @@ func (a *app) python(e *entry, indent float32) {
 					return "Python · Done"
 				case failed:
 					return "Python · Error"
-				case denied:
-					return "Python · Not run"
+				case stopped:
+					return "Python · Stopped"
 				}
 				return "Python"
 			})
@@ -245,14 +243,6 @@ func (a *app) python(e *entry, indent float32) {
 			pre(e.text, s.Background(code), s.TextColor(s.Hex("#e9ecf4")))
 			ui.Show(func() bool { return e.state.Get() == finished || e.state.Get() == failed }, func() {
 				pre(e.output, s.Background(rail), s.BorderWidth(1), s.BorderColor(line))
-			})
-		})
-		ui.Show(func() bool { return e.state.Get() == waiting }, func() {
-			choice := s.Of(s.Padding(6, 14), s.FontSize(13), s.BorderWidth(1), s.BorderColor(line), s.Justify(s.Center))
-			ui.Row().Style(s.Justify(s.End), s.Gap(6), s.Margin(4, 8, 6, 8)).Children(func() {
-				button("Deny", func() { ui.Text("Deny") }).Style(choice).OnClick(func() { a.approve(e, false) })
-				button("Allow once", func() { ui.Text("Allow once") }).OnClick(func() { a.approve(e, true) }).
-					Style(choice, s.Background(ink), s.TextColor(paper), s.BorderColor(ink), s.Hover(s.Background(ink), s.Opacity(0.86)), s.Pressed(s.Background(ink)))
 			})
 		})
 	})
@@ -319,7 +309,7 @@ func (a *app) composer() {
 				return "Steer Cody…"
 			}
 			return "Ask Cody anything…"
-		}).ReadOnly(func() bool { return a.approving.Get() || a.stopping.Get() }).OnTextKey(func(k ui.TextKey) bool {
+		}).ReadOnly(a.stopping).OnTextKey(func(k ui.TextKey) bool {
 			switch {
 			case k.Key == ui.KeyEnter && k.Mods == 0:
 				a.send()

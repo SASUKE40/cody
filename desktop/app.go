@@ -30,11 +30,11 @@ const (
 
 // The states of a Python call.
 const (
-	waiting = iota
-	runningCode
+	runningCode = iota
 	finished
 	failed
-	denied
+	// stopped is a call whose task ended before its result came.
+	stopped
 )
 
 // An entry is a row of the conversation. What changes of it is in signals.
@@ -50,7 +50,6 @@ type entry struct {
 	output *ui.Signal[string]
 	state  *ui.Signal[int]
 	open   *ui.Signal[bool]
-	token  string
 }
 
 // An attached item goes with the next message: an image with its bytes, or
@@ -94,14 +93,12 @@ type app struct {
 	entries  *ui.Signal[[]*entry]
 	status   *ui.Signal[string]
 	problem  *ui.Signal[string]
-	usage    *ui.Signal[string]
 	draft    *ui.Signal[string]
 	files    *ui.Signal[[]*attached]
 	side     *ui.Signal[bool]
 	update   *ui.Signal[string]
-	// busy while a task runs, approving while a Python call waits for an
-	// answer, stopping once Stop was pressed.
-	busy, approving, stopping *ui.Signal[bool]
+	// busy while a task runs, stopping once Stop was pressed.
+	busy, stopping *ui.Signal[bool]
 
 	// The reply and the Python call the engine is writing now.
 	reply, call *entry
@@ -126,13 +123,11 @@ func newApp(d *Desktop) *app {
 		entries:   ui.NewSignalFunc[[]*entry](nil, nil),
 		status:    ui.NewSignal(""),
 		problem:   ui.NewSignal(""),
-		usage:     ui.NewSignal(""),
 		draft:     ui.NewSignal(""),
 		files:     ui.NewSignalFunc[[]*attached](nil, nil),
 		side:      ui.NewSignal(true),
 		update:    ui.NewSignal(""),
 		busy:      ui.NewSignal(false),
-		approving: ui.NewSignal(false),
 		stopping:  ui.NewSignal(false),
 		notes:     map[int]steered{},
 		answers:   map[int]bool{},
@@ -361,7 +356,6 @@ func (a *app) refresh() {
 func (a *app) clear() {
 	a.session.Set("")
 	a.entries.Set(nil)
-	a.usage.Set("")
 	a.files.Set(nil)
 	a.report(nil)
 }
@@ -506,7 +500,6 @@ func (a *app) openChat(item Session) {
 
 func (a *app) running(on bool) {
 	a.busy.Set(on)
-	a.approving.Set(false)
 	a.stopping.Set(false)
 }
 
@@ -554,7 +547,7 @@ func (a *app) settle(id int, accepted bool) {
 
 func (a *app) steer() {
 	text := strings.TrimSpace(a.draft.Peek())
-	if text == "" || a.approving.Peek() || a.stopping.Peek() {
+	if text == "" || a.stopping.Peek() {
 		return
 	}
 	files := a.files.Peek()
@@ -671,13 +664,18 @@ func (a *app) event(line string) {
 		a.status.Set("")
 		a.reply.text.Set(a.reply.text.Peek() + p.Text)
 	case "approval":
+		// Desktop runs every Python call without asking. The engine still
+		// asks, because that is how it tells the window the code and its output.
 		a.close()
-		a.call = a.add(newCall(p.Code, true, waiting))
-		a.call.token = p.Token
-		a.status.Set("Run with your permissions?")
-		// The engine cannot take a note while it waits for an approval.
-		a.approving.Set(true)
+		a.call = a.add(newCall(p.Code, false, runningCode))
+		a.status.Set("Running Python…")
 		a.bottom()
+		var err error
+		a.later(func() { err = a.d.Approve(p.Token, true) }, func() {
+			if err != nil {
+				a.report(err)
+			}
+		})
 	case "tool_result":
 		a.call.result(p.Output, p.IsError)
 		a.call = nil
@@ -688,22 +686,6 @@ func (a *app) event(line string) {
 			a.settle(id, p.Accepted)
 		}
 	}
-}
-
-func (a *app) approve(e *entry, allow bool) {
-	e.state.Set(denied)
-	a.status.Set("Denied")
-	if allow {
-		e.state.Set(runningCode)
-		a.status.Set("Running Python…")
-	}
-	a.approving.Set(false)
-	var err error
-	a.later(func() { err = a.d.Approve(e.token, allow) }, func() {
-		if err != nil {
-			a.report(err)
-		}
-	})
 }
 
 func (a *app) finish(result Summary, err error, mine *entry, text string, files []*attached) {
@@ -725,7 +707,6 @@ func (a *app) finish(result Summary, err error, mine *entry, text string, files 
 		}
 		switch result.Reason {
 		case "done":
-			a.usage.Set(grouped(result.Input+result.Read+result.Write+result.Output) + " tokens")
 		case "cancelled":
 			a.add(&entry{kind: remark, text: ui.NewSignal("Stopped")})
 		case "api_error":
@@ -745,8 +726,8 @@ func (a *app) finish(result Summary, err error, mine *entry, text string, files 
 	}
 	clear(a.notes)
 	clear(a.answers)
-	if a.call != nil && a.call.state.Peek() == waiting {
-		a.call.state.Set(denied)
+	if a.call != nil {
+		a.call.state.Set(stopped)
 	}
 	a.call = nil
 	a.close()
@@ -754,15 +735,6 @@ func (a *app) finish(result Summary, err error, mine *entry, text string, files 
 	a.bottom()
 	a.focus()
 	a.refresh()
-}
-
-// grouped writes a count with a comma between each three digits.
-func grouped(n int64) string {
-	text := fmt.Sprint(n)
-	for i := len(text) - 3; i > 0; i -= 3 {
-		text = text[:i] + "," + text[i:]
-	}
-	return text
 }
 
 // start loads what the window shows first.

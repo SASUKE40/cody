@@ -22,7 +22,7 @@ Desktop builds have no publisher certificate or Apple notarization. Your OS may 
 
 Cody Desktop [updates itself](../docs/reference.md#update) when it can write to the folder that holds it. Move `Cody.app` to Applications first.
 
-**Review each Python call.** Approved code runs with your permissions. Use an isolated workspace. Stop takes effect at the next action boundary. Reopening a project chat restores messages from `.cody` with a fresh interpreter.
+**Cody Desktop runs Python without asking.** The code runs with your permissions. Use an isolated workspace. Stop takes effect at the next action boundary. Reopening a project chat restores messages from `.cody` with a fresh interpreter.
 
 ## Build
 
