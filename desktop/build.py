@@ -63,9 +63,11 @@ def build():
     run("cargo", "build", "--release", "--locked", "--target-dir", ROOT / "target")
     shutil.copy2(ROOT / "target" / "release" / engine.name, engine)
     os.environ["CODY_TEST_BIN"] = str(engine)
-    run("go", "test", "-count=1", "./...")
+    # MyGo draws every window itself: the web engine's loader stays out of the binary.
+    tags = "mygo_nowebview"
+    run("go", "test", "-count=1", "-tags", tags, "./...")
     flags = "-s -w" + (" -H=windowsgui" if system == "windows" else "")
-    run("go", "build", "-trimpath", "-ldflags", flags, "-o", gui, ".")
+    run("go", "build", "-trimpath", "-tags", tags, "-ldflags", flags, "-o", gui, ".")
     archive = stem.with_suffix(".tar.gz" if system == "linux" else ".zip")
     if system == "macos":
         mac_bundle(app)

@@ -98,7 +98,7 @@ func (d *Desktop) Sessions() ([]Session, error) {
 }
 
 // Notes the CLI writes between the user's messages: accounting, context files and restarts.
-var note = regexp.MustCompile(`^(\[turn \d+ \| context [\d,]+ tokens \| tokens so far:|\[context (replaced from|file rejected|file unreadable)|Session resumed with a fresh Python interpreter\. Files persist,)`)
+var noteLine = regexp.MustCompile(`^(\[turn \d+ \| context [\d,]+ tokens \| tokens so far:|\[context (replaced from|file rejected|file unreadable)|Session resumed with a fresh Python interpreter\. Files persist,)`)
 
 // A chat's search text is cut here, so one long chat cannot fill the page's memory.
 const most = 256 << 10
@@ -125,7 +125,7 @@ func said(messages string) string {
 			continue
 		}
 		for _, b := range blocks {
-			if b.Type != "text" || m.Role == "user" && note.MatchString(b.Text) {
+			if b.Type != "text" || m.Role == "user" && noteLine.MatchString(b.Text) {
 				continue
 			}
 			text.WriteString(b.Text)
