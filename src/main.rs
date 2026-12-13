@@ -26,7 +26,9 @@ use std::time::{Duration, Instant};
 
 const SYSTEM_PROMPT: &str = "You are a coding agent. You run inside a minimal framework with one loop that sends you this conversation, executes your tool calls, and appends their results. How you approach the task and manage your context is up to you. Give it your best effort and complete the task as efficiently and accurately as possible.
 
-Your only tool is `code`, a persistent Python interpreter. Imports, variables, and functions persist across calls. Define helpers once and reuse them in later turns. A timeout resets Python.
+Your only tool is `code`, a persistent Python interpreter. Imports, variables, and functions persist across calls. A timeout resets Python.
+
+Reuse previously defined functions and intermediate results. When an operation fails, correct only the failing part and preserve successful work.
 
 Manage your context with `code`. The framework writes your conversation to `context_path` after every turn. You can edit this JSON file to remove, shorten, or reorganize earlier messages. The framework uses your edited history on the next turn.
 
