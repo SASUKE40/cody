@@ -42,6 +42,27 @@ Run `cody --providers` for all presets and `cody --help` for options. Choose a m
 
 Cody reports token counts when supplied by the provider. For models without built-in pricing, the cost is unknown (`null` in the summary).
 
+### Providers and keys
+
+| Provider | Key | Default model |
+| --- | --- | --- |
+| `anthropic` | `ANTHROPIC_API_KEY` | `claude-opus-5-5` |
+| `openai` | `OPENAI_API_KEY` | `gpt-6.3-astra` |
+| `gemini` | `GEMINI_API_KEY` | `gemini-flash-latest` |
+| `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-v4-flash` |
+| `mistral` | `MISTRAL_API_KEY` | `mistral-small-latest` |
+| `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
+| `xai` | `XAI_API_KEY` | `grok-4.7` |
+| `openrouter` | `OPENROUTER_API_KEY` | `openrouter/auto` |
+| `together` | `TOGETHER_API_KEY` | `meta-llama/Llama-3.3-70B-Instruct-Turbo` |
+| `fireworks` | `FIREWORKS_API_KEY` | `accounts/fireworks/models/deepseek-v4-flash` |
+| `cerebras` | `CEREBRAS_API_KEY` | `qwen-3-32b` |
+| `moonshot` | `MOONSHOT_API_KEY` | `kimi-k2.5` |
+| `zai` | `ZAI_API_KEY` | `glm-4.7` |
+| `ollama` | `OLLAMA_API_KEY` (optional) | Set the model with `--model`. |
+| `lmstudio` | `LMSTUDIO_API_KEY` (optional) | Set the model with `--model`. |
+| `custom` | `CODY_API_KEY` (optional) | Set the model with `--model`. |
+
 ### Accounts
 
 Install your provider’s official CLI on `PATH`. In the TUI, type `/login chatgpt` to sign in and select that account. In Desktop, choose an account in model settings and click **Sign in**. Closing the settings saves them. If already signed in, select the account directly.
