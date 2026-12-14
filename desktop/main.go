@@ -184,6 +184,7 @@ func main() {
 	a := newApp(d)
 	mygo.App.SetName("Cody")
 	mygo.App.WhenReady(func() {
+		a.file = savedPath()
 		a.load()
 		// The view draws the title bar. The system keeps the window buttons, shadow and edges.
 		a.win = mygo.NewWindow(mygo.WindowOptions{
