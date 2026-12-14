@@ -71,6 +71,11 @@ type steered struct {
 type saved struct {
 	// Closed says the sidebar is closed.
 	Closed bool `json:"closed,omitempty"`
+	// The provider and model chosen in the settings, and the address of a
+	// custom endpoint. A key is never saved.
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+	BaseURL  string `json:"baseURL,omitempty"`
 }
 
 type app struct {
@@ -81,7 +86,9 @@ type app struct {
 	inline bool
 	md     markdown.Options
 	saved  saved
-	next   int
+	// file is where saved is kept. Empty keeps it in memory only.
+	file string
+	next int
 
 	project   *ui.Signal[Workspace]
 	sessions  *ui.Signal[[]Session]
@@ -183,19 +190,33 @@ func savedPath() string {
 }
 
 func (a *app) load() {
-	if data, err := os.ReadFile(savedPath()); err == nil {
+	if data, err := os.ReadFile(a.file); err == nil {
 		_ = json.Unmarshal(data, &a.saved)
 	}
 	a.side.Set(!a.saved.Closed)
 }
 
 func (a *app) save() {
-	if a.inline {
+	if a.file == "" {
 		return
 	}
 	if data, err := json.Marshal(a.saved); err == nil {
-		_ = os.WriteFile(savedPath(), data, 0o600)
+		_ = os.WriteFile(a.file, data, 0o600)
 	}
+}
+
+// recall starts on the provider and model chosen in an earlier run, when
+// Cody still has that provider. It reports whether it did.
+func (a *app) recall() bool {
+	p, ok := a.provider(a.saved.Provider)
+	if !ok || a.saved.Model == "" {
+		return false
+	}
+	set := Settings{Provider: p.Name, Model: a.saved.Model, BaseURL: a.saved.BaseURL}
+	// As a choice made in the settings, it is not replaced by a newer model.
+	a.profiles[p.Name] = set
+	a.settings.Set(set)
+	return true
 }
 
 // look gives the window Cody's colours. The window follows the system's
@@ -758,10 +779,11 @@ func (a *app) start() {
 			}
 		}
 		a.settings.Set(Settings{Provider: first.Name, Model: first.Model})
+		restored := a.recall()
 		a.refresh()
 		untouched := func() bool {
 			_, entered := a.profiles[first.Name]
-			return a.settings.Peek().Provider == first.Name && !entered && a.session.Peek() == "" && !a.busy.Peek()
+			return !restored && a.settings.Peek().Provider == first.Name && !entered && a.session.Peek() == "" && !a.busy.Peek()
 		}
 		// Learn the newest model of each provider that can list them, and
 		// start on it unless a choice was made meanwhile.

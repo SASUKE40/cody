@@ -340,3 +340,54 @@ func TestWindowConversation(t *testing.T) {
 	until("saved chat", func() bool { return tt.HasText("Python · Done") && tt.HasText("The answer is ") })
 	shot(t, tt, "reopened")
 }
+
+// The provider and model chosen in the settings come back in the next run.
+func TestRemembersModel(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "window.json")
+	a := newApp(&Desktop{})
+	a.inline, a.file = true, file
+	tt := ui.NewTester(a.view, 1180, 780)
+	defer tt.Close()
+	sample(a)
+	tt.Frame()
+	if err := tt.Click("Settings"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Provider"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Type("chat")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if err := tt.Click("API key"); err == nil {
+		t.Fatal("an account asks for a key")
+	}
+	if err := tt.Click("Close"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	data, err := os.ReadFile(file)
+	if err != nil || string(data) != `{"provider":"chatgpt","model":"gpt-6.3-astra"}` {
+		t.Fatalf("saved %s: %v", data, err)
+	}
+
+	next := newApp(&Desktop{})
+	next.inline, next.file = true, file
+	next.load()
+	next.providers.Set(a.providers.Peek())
+	if !next.recall() || next.settings.Peek() != (Settings{Provider: "chatgpt", Model: "gpt-6.3-astra"}) {
+		t.Fatalf("restored %+v", next.settings.Peek())
+	}
+	// A provider that Cody no longer has is not restored. A key is never kept.
+	next.saved = saved{Provider: "gone", Model: "m"}
+	if next.recall() {
+		t.Fatal("restored a missing provider")
+	}
+	a.profiles["anthropic"] = Settings{Provider: "anthropic", Model: "claude-opus-5-5", Key: "secret-key"}
+	a.saved.Provider, a.saved.Model = "anthropic", "claude-opus-5-5"
+	a.save()
+	if data, _ = os.ReadFile(file); strings.Contains(string(data), "secret") {
+		t.Fatalf("saved a key: %s", data)
+	}
+}

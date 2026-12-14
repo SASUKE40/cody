@@ -203,6 +203,9 @@ func (a *app) apply() {
 		}
 		a.settings.Set(next)
 		a.profiles[next.Provider] = next
+		// The next run starts on this choice.
+		a.saved.Provider, a.saved.Model, a.saved.BaseURL = next.Provider, next.Model, next.BaseURL
+		a.save()
 		a.report(nil)
 		a.focus()
 	})
