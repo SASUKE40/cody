@@ -47,6 +47,7 @@ impl Preset {
 }
 
 // Desktop uses the same presets as the CLI. Never return key values.
+#[cfg(feature = "cli")]
 pub fn catalog() -> serde_json::Value {
     let mut presets: Vec<_> = PRESETS.iter().map(|p| {
         let configured = var(&p.key()).is_some() || (p.name == "anthropic" && var("ANTHROPIC_AUTH_TOKEN").is_some());
@@ -60,6 +61,7 @@ pub fn catalog() -> serde_json::Value {
     serde_json::json!(presets)
 }
 
+#[cfg(feature = "cli")]
 pub fn list() {
     println!("{:<14} {:<28} DEFAULT MODEL", "PROVIDER", "KEY OR SIGN-IN");
     for p in PRESETS {
@@ -133,7 +135,7 @@ impl Provider {
                 && matches!(model, "o3" | "o3-mini" | "o4-mini" | "gpt-5" | "gpt-5-mini" | "gpt-5-nano"))
     }
 
-    pub fn resolve(provider: Option<String>, model: Option<String>, base: Option<String>) -> Result<Self, String> {
+    pub fn resolve(provider: Option<String>, model: Option<String>, base: Option<String>, api_key: Option<String>) -> Result<Self, String> {
         // A CLI provider/endpoint starts a fresh selection. Otherwise load
         // saved defaults. With an explicit provider a slash belongs to the ID.
         let (name, model) = if provider.is_some() || base.is_some() {
@@ -151,6 +153,9 @@ impl Provider {
             },
         };
         if let Some(account) = account::find(name) {
+            if api_key.is_some() {
+                return Err("account providers do not accept API keys".into());
+            }
             if base.is_some() {
                 return Err("an account cannot be combined with --base-url".into());
             }
@@ -185,7 +190,7 @@ impl Provider {
                 "set --base-url or {base_var} to an HTTP(S) API base without credentials, query or fragment"
             ));
         }
-        let key = var(&p.key());
+        let key = api_key.or_else(|| var(&p.key()));
         let auth = if p.name == "anthropic" {
             key.map(|k| ("x-api-key", k))
                 .or_else(|| var("ANTHROPIC_AUTH_TOKEN").map(|t| ("authorization", format!("Bearer {t}"))))

@@ -54,8 +54,8 @@ pub fn list(provider: Option<String>, base: Option<String>) -> Result<Value, Str
         return Ok(account.models().into_iter().map(|id| json!({"id":id, "created":null})).collect());
     }
     // The listing needs an endpoint and a key, not a model.
-    let provider = Provider::resolve(provider, Some("any".into()), base)?;
-    Ok(sort(&Client::new(provider, false, false, false).models()?))
+    let provider = Provider::resolve(provider, Some("any".into()), base, None)?;
+    Ok(sort(&Client::new(provider, false, false, crate::ui::Output::Terminal).models()?))
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@
  *
  * Source traceability:
  *   - Main turn loop, stop-reason dispatch, tool execution, context compaction,
- *     and summary output: `src/main.rs`
+ *     and summary output: `src/lib.rs`
  *   - Messages API client with retry loop: `src/api.rs`
  *   - Persistent Python worker lifecycle & process-group kill: `src/python.rs`
  *   - Python worker execution & exception/SystemExit handling: `src/runner.py`
@@ -25,14 +25,14 @@ ASSUME
     /\ MaxCallsPerTurn \in Nat \ {0}
 
 VARIABLES
-    \* Harness control state & exit status (src/main.rs)
+    \* Harness control state & exit status (src/lib.rs)
     pc,
     turn,
     apiAttempt,
     exitReason,
     exitCode,
 
-    \* Conversation history & model-driven context compaction (src/main.rs)
+    \* Conversation history & model-driven context compaction (src/lib.rs)
     messages,
     contextFile,
     contextSnapshot,
@@ -45,7 +45,7 @@ VARIABLES
     pyProc,
     pyMem,
 
-    \* Token/response accounting & persisted artifacts (src/main.rs, src/atif.rs)
+    \* Token/response accounting & persisted artifacts (src/lib.rs, src/atif.rs)
     apiSuccessCount,
     atifSteps,
     atifSaved,
@@ -142,7 +142,7 @@ ApiResponses(t) ==
     {[stop |-> "tool_use", calls |-> s] : s \in WellIndexedCallSeqs(t)}
 
 --------------------------------------------------------------------------------
-(* Initial state: src/main.rs lines 289-312 *)
+(* Initial state: src/lib.rs *)
 
 Init ==
     /\ pc = "LoopCheck"
@@ -183,7 +183,7 @@ Finish(reason, code, newAtifSteps) ==
 --------------------------------------------------------------------------------
 (* Actions *)
 
-\* Top of main loop: `--max-turns` reached -> exit 3 (src/main.rs:337-340).
+\* Top of main loop: `--max-turns` reached -> exit 3 (src/lib.rs).
 HitMaxTurns ==
     /\ pc = "LoopCheck"
     /\ turn >= MaxTurns
@@ -191,7 +191,7 @@ HitMaxTurns ==
     /\ UNCHANGED <<turn, apiAttempt, messages, contextFile, contextSnapshot,
                    pendingCalls, callIdx, turnResults, lastStopReason, apiSuccessCount>>
 
-\* Top of main loop: begin next turn and enter `client.create` (src/main.rs:341).
+\* Top of main loop: begin next turn and enter `client.create` (src/lib.rs).
 StartTurn ==
     /\ pc = "LoopCheck"
     /\ turn < MaxTurns
@@ -212,7 +212,7 @@ ApiRetry ==
                    pendingCalls, callIdx, turnResults, lastStopReason, pyProc, pyMem,
                    apiSuccessCount, atifSteps, atifSaved, atifHasFinal, summaryWritten>>
 
-\* `client.create`: non-retryable 4xx, bad JSON on 200, or retries exhausted (src/api.rs:89-96, src/main.rs:356-362).
+\* `client.create`: non-retryable 4xx, bad JSON on 200, or retries exhausted (src/api.rs:89-96, src/lib.rs).
 ApiFail ==
     /\ pc = "ApiCall"
     /\ Finish("api_error", 1, Append(atifSteps, "system"))
@@ -220,7 +220,7 @@ ApiFail ==
     /\ UNCHANGED <<turn, messages, contextFile, contextSnapshot,
                    pendingCalls, callIdx, turnResults, lastStopReason, apiSuccessCount>>
 
-\* `client.create`: HTTP 200 with valid JSON; updates `totals` (src/main.rs:354-365).
+\* `client.create`: HTTP 200 with valid JSON; updates `totals` (src/lib.rs).
 ApiSuccess ==
     /\ pc = "ApiCall"
     /\ \E resp \in ApiResponses(turn) :
@@ -233,7 +233,7 @@ ApiSuccess ==
                    callIdx, turnResults, pyProc, pyMem,
                    atifSteps, atifSaved, atifHasFinal, summaryWritten>>
 
-\* `stop_reason == "refusal"` -> record agent step and exit 1 (src/main.rs:395-401).
+\* `stop_reason == "refusal"` -> record agent step and exit 1 (src/lib.rs).
 HandleRefusal ==
     /\ pc = "HandleResponse"
     /\ lastStopReason = "refusal"
@@ -249,7 +249,7 @@ Publish(history) ==
     /\ contextSnapshot' = contextFile'
 
 \* `stop_reason == "max_tokens"` -> drop cut-off tool_use blocks, keep text, notify model,
-\* save ATIF, and continue loop (src/main.rs:404-420). Checked before `calls.is_empty()`.
+\* save ATIF, and continue loop (src/lib.rs). Checked before `calls.is_empty()`.
 HandleMaxTokens ==
     /\ pc = "HandleResponse"
     /\ lastStopReason = "max_tokens"
@@ -261,7 +261,7 @@ HandleMaxTokens ==
     /\ UNCHANGED <<turn, apiAttempt, exitReason, exitCode, callIdx, turnResults,
                    lastStopReason, pyProc, pyMem, apiSuccessCount, atifHasFinal, summaryWritten>>
 
-\* No `tool_use` blocks (and not refusal/max_tokens) -> task complete, exit 0 (src/main.rs:421-426).
+\* No `tool_use` blocks (and not refusal/max_tokens) -> task complete, exit 0 (src/lib.rs).
 HandleEndTurn ==
     /\ pc = "HandleResponse"
     /\ lastStopReason \notin {"refusal", "max_tokens"}
@@ -282,7 +282,7 @@ BeginToolCalls ==
                    lastStopReason, pyProc, pyMem,
                    apiSuccessCount, atifSteps, atifSaved, atifHasFinal, summaryWritten>>
 
-\* Tool call with unknown tool name or missing `code` string: error result, Python untouched (src/main.rs:440-442).
+\* Tool call with unknown tool name or missing `code` string: error result, Python untouched (src/lib.rs).
 ExecInvalidCall ==
     /\ pc = "ExecTools"
     /\ callIdx <= Len(pendingCalls)
@@ -339,7 +339,7 @@ ExecCodeRun ==
                    contextSnapshot, pendingCalls, lastStopReason,
                    apiSuccessCount, atifSteps, atifSaved, atifHasFinal, summaryWritten>>
 
-\* All tool calls for this turn finished (src/main.rs:446).
+\* All tool calls for this turn finished (src/lib.rs).
 FinishToolLoop ==
     /\ pc = "ExecTools"
     /\ callIdx > Len(pendingCalls)
@@ -349,7 +349,7 @@ FinishToolLoop ==
                    lastStopReason, pyProc, pyMem,
                    apiSuccessCount, atifSteps, atifSaved, atifHasFinal, summaryWritten>>
 
-\* Reconcile `context.json`, persist ATIF step, and append assistant+user turn (src/main.rs:449-490).
+\* Reconcile `context.json`, persist ATIF step, and append assistant+user turn (src/lib.rs).
 FinalizeTurn ==
     /\ pc = "FinalizeTurn"
     /\ LET baseMessages ==

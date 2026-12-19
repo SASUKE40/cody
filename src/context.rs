@@ -26,13 +26,12 @@ pub fn edited(path: &Path, snapshot: &str, after_reply: bool) -> Result<Option<V
     crate::validate_history(&messages, after_reply).map(Some)
 }
 
-pub fn instructions(agents: bool, skills: &[String], extensions: &[String]) -> Result<String, String> {
+pub fn instructions(cwd: &Path, agents: bool, skills: &[String], extensions: &[String]) -> Result<String, String> {
     let mut system = String::from(crate::SYSTEM_PROMPT);
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let mut paths = vec![];
     if agents {
-        let mut dir = cwd.as_path();
-        let root = cwd.ancestors().find(|p| p.join(".git").exists()).unwrap_or(&cwd);
+        let mut dir = cwd;
+        let root = cwd.ancestors().find(|p| p.join(".git").exists()).unwrap_or(cwd);
         loop {
             let file = dir.join("AGENTS.md");
             if file.is_file() && !file.is_symlink() {

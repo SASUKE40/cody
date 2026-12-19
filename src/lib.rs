@@ -1,5 +1,8 @@
-//! Cody: a minimal coding-agent harness. One loop, one tool (`code`, persistent Python).
+#![doc = include_str!("../docs/rust.md")]
 
+mod sdk;
+pub use execution::Mode as ExecutionMode;
+pub use sdk::{Agent, Error, RunSummary};
 mod account;
 mod api;
 mod atif;
@@ -8,6 +11,7 @@ mod cli;
 mod context;
 mod execution;
 mod image;
+#[cfg(feature = "cli")]
 mod models;
 mod preview;
 mod provider;
@@ -15,11 +19,13 @@ mod python;
 mod responses;
 mod session;
 mod stream;
+#[cfg(feature = "cli")]
 mod tui;
 mod ui;
+#[cfg(feature = "cli")]
 mod update;
 
-use cli::{Args, USAGE, parse_args};
+use cli::Args;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -246,22 +252,25 @@ fn append_jsonl(path: &Path, v: &Value) {
     }
 }
 
-fn main() {
+#[doc(hidden)]
+#[cfg(feature = "cli")]
+pub fn cli_main() -> i32 {
+    use cli::{USAGE, parse_args};
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
             eprintln!("cody: {e}\n\n{USAGE}");
-            std::process::exit(2);
+            return 2;
         }
     };
-    let result = run(args).unwrap_or_else(|error| {
+    run(args).unwrap_or_else(|error| {
         eprintln!("cody: {error}");
         2
-    });
-    std::process::exit(result);
+    })
 }
 
-fn run(args: Args) -> Result<i32, String> {
+#[cfg(feature = "cli")]
+fn run(mut args: Args) -> Result<i32, String> {
     if args.models {
         println!("{}", models::list(args.provider, args.base_url)?);
         return Ok(0);
@@ -270,14 +279,6 @@ fn run(args: Args) -> Result<i32, String> {
         return tui::run(args).map_err(|e| e.to_string());
     }
     let mut ui = ui::Ui::new(args.interactive, args.rpc, args.ask, args.stream);
-    let result = agent(args, &mut ui);
-    if let Err(e) = &result {
-        ui.fail(e);
-    }
-    result
-}
-
-fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
     if args.interactive && !args.rpc {
         eprintln!("Cody  •  Type a task or steer during a run. /cancel stops at the next action. /exit quits.");
     }
@@ -287,7 +288,32 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         };
         args.task = task;
     }
-    let mut system = context::instructions(!args.no_agents, &args.skills, &args.extensions)?;
+    match agent(args, &mut ui) {
+        Ok(run) => Ok(match run.exit_reason {
+            "done" => 0,
+            "cancelled" => 130,
+            "max_turns" | "missing_usage" | "budget_exhausted" => 3,
+            _ => 1,
+        }),
+        Err(e) => {
+            ui.fail(&e);
+            Err(e)
+        }
+    }
+}
+
+fn agent(mut args: Args, ui: &mut ui::Ui<'_>) -> Result<RunSummary, String> {
+    let output = ui.output();
+    args.cwd = if args.cwd == Path::new(".") {
+        std::env::current_dir().map_err(|e| e.to_string())?
+    } else {
+        args.cwd.canonicalize().map_err(|e| format!("{}: {e}", args.cwd.display()))?
+    };
+    if !args.cwd.is_dir() {
+        return Err("working directory must be a directory".into());
+    }
+    args.state_dir = args.cwd.join(&args.state_dir);
+    let mut system = context::instructions(&args.cwd, !args.no_agents, &args.skills, &args.extensions)?;
     if args.mode != execution::Mode::Host {
         system.push_str("\nSandbox active. No network. The project is mounted at /work.");
         if args.mode == execution::Mode::ReadOnly {
@@ -307,7 +333,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         return Err(image::ACCOUNT.into());
     }
     context::attach(&mut session.history, images);
-    let client = api::Client::new(provider, args.fallbacks, args.stream, args.rpc);
+    let client = api::Client::new(provider, args.fallbacks, args.stream, output);
     let model = &client.provider.model;
     let anthropic = client.provider.anthropic();
     let mut effort_mode = client.provider.supports_effort().then_some(args.effort.as_str());
@@ -321,7 +347,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
     let trajectory = run_dir.join("trajectory.jsonl");
     let mut snapshot = context::write(&context_path, &session.history)?;
     let execution =
-        execution::Execution { mode: args.mode, python: args.python, state: state_dir, context: context_path.clone(), extensions };
+        execution::Execution { cwd: args.cwd, mode: args.mode, python: args.python, state: state_dir, context: context_path.clone(), extensions };
     execution.check()?;
     let mut py = python::Python::new(execution, Duration::from_secs(args.code_timeout));
     let tools = json!([tool_def(args.code_timeout)]);
@@ -331,7 +357,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
     if args.task.is_empty() {
         args.task = session.task.clone();
     }
-    eprintln!("[cody] session {id}  {}/{model}  {}", client.provider.name, args.mode.name());
+    output.log(format_args!("[cody] session {id}  {}/{model}  {}", client.provider.name, args.mode.name()));
     append_jsonl(
         &trajectory,
         &json!({"type": "task", "session_id":id, "resumed":session.resumed, "task": args.task, "provider": client.provider.name, "model": model, "effort": effort_mode}),
@@ -343,27 +369,28 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
     atif.save();
 
     // `text` is the final message, or what went wrong with the provider.
-    let finish = |ui: &mut ui::Ui, atif: &mut atif::Trajectory, reason: &str, turn: u64, totals: &Totals, text: &str| {
+    let finish = |ui: &mut ui::Ui<'_>, atif: &mut atif::Trajectory, reason: &'static str, turn: u64, totals: &Totals, text: &str| {
         let (final_text, error) = if reason == "api_error" { ("", Some(text)) } else { (text, None) };
         let elapsed_secs = start.elapsed().as_secs_f64();
         atif.set_totals(&totals.atif(priced), json!({"turns": turn, "exit_reason": reason, "elapsed_secs": elapsed_secs}));
         atif.save();
-        let summary = json!({
-            "session_id": id,
-            "exit_reason": reason,
-            "turns": turn,
-            "input_tokens": totals.input,
-            "cache_read_input_tokens": totals.cache_read,
-            "cache_creation_input_tokens": totals.cache_write,
-            "output_tokens": totals.output,
-            "cost_usd": if price.is_some() { json!(totals.cost) } else { Value::Null },
-            "elapsed_secs": elapsed_secs,
-            "final_message": final_text,
-            "error": error,
-        });
+        let summary = RunSummary {
+            session_id: id.clone(),
+            exit_reason: reason,
+            turns: turn,
+            input_tokens: totals.input,
+            cache_read_input_tokens: totals.cache_read,
+            cache_creation_input_tokens: totals.cache_write,
+            output_tokens: totals.output,
+            cost_usd: priced.then_some(totals.cost),
+            elapsed_secs,
+            final_message: final_text.to_owned(),
+            error: error.map(str::to_owned),
+        };
         let _ = std::fs::write(run_dir.join("summary.json"), serde_json::to_string_pretty(&summary).unwrap());
-        ui.finish(reason, final_text, &summary);
-        eprintln!("[cody] {reason}: {}", status_line(turn, totals, price.is_some(), start));
+        ui.finish(&summary);
+        output.log(format_args!("[cody] {reason}: {}", status_line(turn, totals, priced, start)));
+        summary
     };
 
     let mut turn = 0u64;
@@ -383,8 +410,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         }
         session.save().map_err(|e| format!("checkpoint: {e}"))?;
         if args.max_turns.is_some_and(|m| turn >= m) {
-            finish(ui, &mut atif, "max_turns", turn, &totals, "");
-            return Ok(3);
+            return Ok(finish(ui, &mut atif, "max_turns", turn, &totals, ""));
         }
         turn += 1;
         let mut effort = match effort_mode {
@@ -401,7 +427,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             }
             // Each retry strictly lowers the request. Keep the accepted setting on later turns.
             effort = if level == "max" && error.contains("xhigh") { Some("xhigh") } else { None };
-            eprintln!("[cody] provider rejected effort {level}, retrying with {}", effort.unwrap_or("the provider default"));
+            output.log(format_args!("[cody] provider rejected effort {level}, retrying with {}", effort.unwrap_or("the provider default")));
             effort_mode = effort;
         };
         let resp = match response {
@@ -436,14 +462,13 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
                         &trajectory,
                         &json!({"type":"retry","turn":turn,"reason":if overflow{"overflow"}else{"malformed"}}),
                     );
-                    eprintln!("[cody] retrying after {}", if overflow { "context reduction" } else { "invalid response" });
+                    output.log(format_args!("[cody] retrying after {}", if overflow { "context reduction" } else { "invalid response" }));
                     continue;
                 }
-                eprintln!("cody: API error: {}", api::plain(&e));
+                output.log(format_args!("cody: API error: {}", api::plain(&e)));
                 append_jsonl(&trajectory, &json!({"type": "error", "turn": turn, "error": e}));
                 atif.push("system", json!({"message": format!("API error: {e}")}));
-                finish(ui, &mut atif, "api_error", turn, &totals, &api::plain(&e));
-                return Ok(1);
+                return Ok(finish(ui, &mut atif, "api_error", turn, &totals, &api::plain(&e)));
             }
         };
         recoveries = 0;
@@ -455,13 +480,13 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         let text: String =
             content.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
         if args.stream && !text.is_empty() && resp["streamed"] != true {
-            ui::delta(args.rpc, &text);
+            output.delta(&text);
             if !args.rpc {
                 eprintln!();
             }
         }
         if !text.is_empty() && !args.stream && !args.rpc && content.iter().any(|b| b["type"] == "tool_use") {
-            eprintln!("[cody] turn {turn}: {text}");
+            output.log(format_args!("[cody] turn {turn}: {text}"));
         }
         let status = status_line(turn, &totals, priced, start);
         let thinking: Vec<&str> = content
@@ -489,15 +514,13 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         {
             atif.push("agent", step);
             let reason = if missing { "missing_usage" } else { "budget_exhausted" };
-            finish(ui, &mut atif, reason, turn, &totals, &text);
-            return Ok(3);
+            return Ok(finish(ui, &mut atif, reason, turn, &totals, &text));
         }
         if stop == "refusal" {
-            eprintln!("cody: model refused: {}", resp["stop_details"]);
+            output.log(format_args!("cody: model refused: {}", resp["stop_details"]));
             step["extra"]["stop_details"] = resp["stop_details"].clone();
             atif.push("agent", step);
-            finish(ui, &mut atif, "refusal", turn, &totals, &text);
-            return Ok(1);
+            return Ok(finish(ui, &mut atif, "refusal", turn, &totals, &text));
         }
         let calls: Vec<Value> = content.iter().filter(|b| b["type"] == "tool_use").cloned().collect();
 
@@ -505,8 +528,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
             truncations += 1;
             if truncations >= 3 {
                 atif.push("agent", step);
-                finish(ui, &mut atif, "repeated_truncation", turn, &totals, "");
-                return Ok(1);
+                return Ok(finish(ui, &mut atif, "repeated_truncation", turn, &totals, ""));
             }
             // A cut-off tool call can't be run; keep the rest and tell the model.
             let mut kept: Vec<Value> = content.into_iter().filter(|b| b["type"] != "tool_use").collect();
@@ -527,8 +549,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         if let Ok(notes) = ui.poll() {
             actions.extend(notes);
         } else {
-            finish(ui, &mut atif, "cancelled", turn, &totals, "");
-            return Ok(130);
+            return Ok(finish(ui, &mut atif, "cancelled", turn, &totals, ""));
         }
         if !actions.is_empty() {
             append_jsonl(&trajectory, &json!({"type":"steered","turn":turn,"notes":actions}));
@@ -542,24 +563,23 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         }
         if calls.is_empty() {
             if text.trim().is_empty() || stop == "tool_use" {
-                finish(ui, &mut atif, "invalid_response", turn, &totals, "");
-                return Ok(1);
+                return Ok(finish(ui, &mut atif, "invalid_response", turn, &totals, ""));
             }
             session.history.push(json!({"role":"assistant","content":content}));
             snapshot = context::write(&context_path, &session.history)?;
             session.save().map_err(|e| e.to_string())?;
             atif.push("agent", step);
-            finish(ui, &mut atif, "done", turn, &totals, &text);
+            let summary = finish(ui, &mut atif, "done", turn, &totals, &text);
             if args.max_turns.is_some_and(|m| turn >= m) {
-                return Ok(0);
+                return Ok(summary);
             }
             let Some(next) = ui.prompt() else {
-                return Ok(0);
+                return Ok(summary);
             };
             match context::edited(&context_path, &snapshot, true) {
                 Ok(Some(history)) => session.history = history,
                 Ok(None) => {}
-                Err(e) => eprintln!("[cody] context file rejected, history unchanged: {e}"),
+                Err(e) => output.log(format_args!("[cody] context file rejected, history unchanged: {e}")),
             }
             context::note(&mut session.history, &status);
             context::note(&mut session.history, &next);
@@ -663,8 +683,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui) -> Result<i32, String> {
         if cancelled {
             context::write(&context_path, &session.history)?;
             session.save().map_err(|e| e.to_string())?;
-            finish(ui, &mut atif, "cancelled", turn, &totals, "");
-            return Ok(130);
+            return Ok(finish(ui, &mut atif, "cancelled", turn, &totals, ""));
         }
     }
 }

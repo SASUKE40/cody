@@ -11,6 +11,7 @@ use std::{
 pub struct Account {
     pub name: &'static str,
     client: &'static str,
+    #[cfg_attr(not(feature = "cli"), allow(dead_code))]
     login: &'static [&'static str],
 }
 
@@ -25,6 +26,7 @@ pub fn find(name: &str) -> Option<&'static Account> {
     ACCOUNTS.iter().find(|a| a.name.eq_ignore_ascii_case(name))
 }
 
+#[cfg(feature = "cli")]
 pub fn named(name: &str) -> Result<&'static Account, String> {
     find(if name == "gemini" { "gemini-cli" } else { name })
         .ok_or_else(|| "choose chatgpt, claude, gemini or copilot".into())
@@ -32,6 +34,7 @@ pub fn named(name: &str) -> Result<&'static Account, String> {
 
 /// The accounts whose official client is installed and signed in, for pickers.
 /// Copilot keeps its sign-in to itself, so it only has to be installed.
+#[cfg(feature = "cli")]
 pub fn ready() -> Vec<&'static str> {
     let Ok(scratch) = Scratch::new() else { return Vec::new() };
     let dir = &scratch.0;
@@ -125,6 +128,7 @@ impl Account {
         Ok(cmd)
     }
 
+    #[cfg(feature = "cli")]
     pub fn login(&self) -> Result<(), String> {
         let scratch = Scratch::new()?;
         if self.name == "gemini-cli" {
@@ -174,6 +178,7 @@ impl Account {
 
     /// The models the client offers this account, best first, for pickers.
     /// Empty where the client does not say.
+    #[cfg(feature = "cli")]
     pub fn models(&self) -> Vec<String> {
         match self.name {
             "chatgpt" => self.catalog().unwrap_or_default(),
@@ -184,6 +189,7 @@ impl Account {
     }
 
     // Codex knows which models a ChatGPT plan includes. The API's list is another.
+    #[cfg(feature = "cli")]
     fn catalog(&self) -> Option<Vec<String>> {
         let scratch = Scratch::new().ok()?;
         let mut cmd = self.command(&scratch.0).ok()?;

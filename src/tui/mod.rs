@@ -266,7 +266,7 @@ impl App {
                 // `provider/` alone means the provider's default.
                 let (provider, model) = name.split_once('/').map_or((name, None), |(p, m)| (p, Some(m.to_owned())));
                 let model = model.filter(|m| !m.is_empty());
-                match Provider::resolve(Some(provider.into()), model, None) {
+                match Provider::resolve(Some(provider.into()), model, None, None) {
                     Ok(p) => {
                         self.worker = None;
                         self.args.provider = Some(p.name.into());
@@ -561,7 +561,7 @@ fn chat(mut args: Args) -> io::Result<i32> {
         Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
         _ => folder,
     };
-    let model = Provider::resolve(args.provider.clone(), args.model.clone(), args.base_url.clone())
+    let model = Provider::resolve(args.provider.clone(), args.model.clone(), args.base_url.clone(), None)
         .map(|p| format!("{} / {}", p.name, p.model))
         .unwrap_or_else(|_| "/model".into());
     let first = std::mem::take(&mut args.task);
