@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::sync::mpsc::{Receiver, channel};
 
-pub struct Ui {
+pub struct Ui<'a> {
+    approval: Option<&'a mut dyn FnMut(&str) -> bool>,
     interactive: bool,
     stream: bool,
     rpc: bool,
@@ -31,16 +32,47 @@ pub fn event(rpc: bool, method: &str, params: Value) {
     }
 }
 
-pub fn delta(rpc: bool, text: &str) {
-    if rpc {
-        event(true, "delta", json!({"text":text}));
-    } else {
-        eprint!("{text}");
-        let _ = io::stderr().flush();
+#[derive(Clone, Copy, PartialEq)]
+pub enum Output {
+    Silent,
+    Terminal,
+    Rpc,
+}
+
+impl Output {
+    pub fn log(self, args: std::fmt::Arguments<'_>) {
+        if self != Self::Silent {
+            eprintln!("{args}");
+        }
+    }
+
+    pub fn delta(self, text: &str) {
+        match self {
+            Self::Silent => {}
+            Self::Rpc => event(true, "delta", json!({"text":text})),
+            Self::Terminal => {
+                eprint!("{text}");
+                let _ = io::stderr().flush();
+            }
+        }
     }
 }
 
-impl Ui {
+impl<'a> Ui<'a> {
+    pub fn embedded(approval: &'a mut dyn FnMut(&str) -> bool) -> Self {
+        Self { approval: Some(approval), ..Self::new(false, false, false, false) }
+    }
+
+    pub fn output(&self) -> Output {
+        if self.approval.is_some() {
+            Output::Silent
+        } else if self.rpc {
+            Output::Rpc
+        } else {
+            Output::Terminal
+        }
+    }
+
     pub fn new(interactive: bool, rpc: bool, ask: bool, stream: bool) -> Self {
         let input = (interactive || ask).then(|| {
             let (tx, rx) = channel();
@@ -53,7 +85,7 @@ impl Ui {
             });
             rx
         });
-        Self { interactive, rpc, input, stream, active_id: None, images: Vec::new(), vision: true }
+        Self { approval: None, interactive, rpc, input, stream, active_id: None, images: Vec::new(), vision: true }
     }
 
     fn request(line: &str) -> Option<Value> {
@@ -156,6 +188,9 @@ impl Ui {
     }
 
     pub fn approve(&mut self, code: &str) -> Result<bool, ()> {
+        if let Some(approve) = &mut self.approval {
+            return Ok(approve(code));
+        }
         if self.rpc {
             // Bind the answer to this exact request, independent of model-supplied IDs.
             let token = crate::atif::uuid4();
@@ -194,19 +229,23 @@ impl Ui {
         Ok(self.input.as_ref().and_then(|rx| rx.recv().ok()).is_some_and(|v| matches!(v.trim(), "y" | "yes")))
     }
 
+    #[cfg(feature = "cli")]
     pub fn fail(&mut self, why: &str) {
         if let Some(id) = self.active_id.take() {
             error(id, -32000, why);
         }
     }
 
-    pub fn finish(&mut self, reason: &str, text: &str, summary: &Value) {
+    pub fn finish(&mut self, summary: &crate::RunSummary) {
+        if self.output() == Output::Silent {
+            return;
+        }
         if self.rpc {
             if let Some(id) = self.active_id.take() {
                 send(json!({"jsonrpc":"2.0","id":id,"result":summary}));
             }
-        } else if reason == "done" && !(self.stream && io::stdout().is_terminal() && io::stderr().is_terminal()) {
-            println!("{text}");
+        } else if summary.exit_reason == "done" && !(self.stream && io::stdout().is_terminal() && io::stderr().is_terminal()) {
+            println!("{}", summary.final_message);
         }
     }
 }

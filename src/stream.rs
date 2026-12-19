@@ -14,7 +14,7 @@ fn append(target: &mut Value, delta: &Value) {
     }
 }
 
-pub fn read(reader: impl BufRead, provider: &crate::provider::Provider, rpc: bool) -> Result<Value, String> {
+pub fn read(reader: impl BufRead, provider: &crate::provider::Provider, output: crate::ui::Output) -> Result<Value, String> {
     let anthropic = provider.anthropic();
     let mut response = json!({});
     let mut blocks = BTreeMap::<usize, Value>::new();
@@ -129,11 +129,11 @@ pub fn read(reader: impl BufRead, provider: &crate::provider::Provider, rpc: boo
             d["content"].as_str()
         };
         if let Some(text) = piece.filter(|s| !s.is_empty()) {
-            crate::ui::delta(rpc, text);
+            output.delta(text);
             printed = true;
         }
     }
-    if printed && !rpc {
+    if printed && output == crate::ui::Output::Terminal {
         eprintln!();
     }
     if !complete {

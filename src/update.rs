@@ -50,7 +50,7 @@ fn check() -> Result<Option<Release>, String> {
     let base = base.trim_end_matches('/');
     let agent = |redirects| -> Agent {
         Agent::config_builder()
-            .tls_config(crate::api::tls())
+            .tls_config(crate::api::tls(crate::ui::Output::Terminal))
             .timeout_global(Some(Duration::from_secs(300)))
             .max_redirects(redirects)
             .max_redirects_will_error(false)

@@ -30,6 +30,7 @@ pub fn list(dir: &Path) -> Result<Vec<String>, String> {
     Ok(files.into_iter().filter_map(|(_, p)| Some(p.file_stem()?.to_str()?.to_string())).collect())
 }
 
+#[cfg(feature = "cli")]
 pub fn choose(dir: &Path) -> Result<String, String> {
     let ids = list(dir)?;
     if ids.is_empty() {
@@ -63,7 +64,7 @@ impl Session {
         if args.state_dir.is_symlink() || args.state_dir.join("sessions").is_symlink() {
             return Err("use a real directory for run state and sessions".into());
         }
-        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        let cwd = &args.cwd;
         let resumed = args.resume.is_some();
         let (id, task, mut history) = if let Some(prefix) = &args.resume {
             let ids = list(&args.state_dir)?;
@@ -109,7 +110,7 @@ impl Session {
         if !resumed {
             context::note(&mut history, &task);
         }
-        let provider = Provider::resolve(args.provider.take(), args.model.take(), args.base_url.take())?;
+        let provider = Provider::resolve(args.provider.take(), args.model.take(), args.base_url.take(), args.api_key.take())?;
         let folder = args.state_dir.join("sessions");
         fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         let file = folder.join(format!("{id}.json"));

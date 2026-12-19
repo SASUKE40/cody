@@ -6,7 +6,7 @@ This directory contains a TLA+ specification of Cody and TLC model-checking conf
 
 | File | Description |
 | --- | --- |
-| `HistoryValidation.tla` | Formal specification of `validate_history` (`src/main.rs`) and structural message-history predicates |
+| `HistoryValidation.tla` | Formal specification of `validate_history` (`src/lib.rs`) and structural message-history predicates |
 | `HistoryValidationCheck.tla` / `.cfg` | Exhaustive TLC verification of `ValidateHistory` and turn-append preservation over all message sequences up to length 4 |
 | `Cody.tla` | End-to-end TLA+ model of Cody's loop, API retries, persistent Python worker, context compaction, ATIF trajectory, and exit behavior |
 | `Cody.cfg` | TLC model check (`MaxTurns = 3`, `MaxApiAttempts = 3`, `MaxCallsPerTurn = 2`) |
@@ -17,8 +17,8 @@ This directory contains a TLA+ specification of Cody and TLC model-checking conf
 
 | Cody component | Source | Modeled in |
 | --- | --- | --- |
-| Turn loop, `--max-turns`, stop-reason dispatch, tool execution, `context.json` compaction, `summary.json` | `src/main.rs` | `Cody.tla` (`LoopCheck`, `HandleResponse`, `ExecTools`, `FinalizeTurn`, `Finish`) |
-| `validate_history` | `src/main.rs` | `HistoryValidation.tla` (`ValidateHistory`, `ValidateStep`) |
+| Turn loop, `--max-turns`, stop-reason dispatch, tool execution, `context.json` compaction, `summary.json` | `src/lib.rs` | `Cody.tla` (`LoopCheck`, `HandleResponse`, `ExecTools`, `FinalizeTurn`, `Finish`) |
+| `validate_history` | `src/lib.rs` | `HistoryValidation.tla` (`ValidateHistory`, `ValidateStep`) |
 | Messages API client & retry loop (`0..8`, 408/409/429/5xx/transport vs non-retryable errors) | `src/api.rs` | `Cody.tla` (`ApiRetry`, `ApiFail`, `ApiSuccess`) |
 | Persistent Python worker (lazy spawn, process-group kill on timeout/disconnect/drop) | `src/python.rs` | `Cody.tla` (`ExecCodeSpawnFail`, `ExecCodeRun`, `Finish`) |
 | Python runner (`SystemExit` as `ok=true`, caught `BaseException` as `ok=false`, shared `ns`) | `src/runner.py` | `Cody.tla` (`ExecCodeRun`, `pyProc`, `pyMem`) |

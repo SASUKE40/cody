@@ -28,6 +28,7 @@ fn block(name: &str, bytes: &[u8]) -> Result<Value, String> {
     Ok(json!({"type":"image", "source":{"type":"base64", "media_type":media, "data":STANDARD.encode(bytes)}}))
 }
 
+#[cfg(feature = "cli")]
 pub fn read(path: &str) -> Result<Value, String> {
     let size = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?.len();
     if size > LIMIT as u64 {

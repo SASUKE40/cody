@@ -1,7 +1,7 @@
 --------------------------- MODULE HistoryValidation ---------------------------
 (*
  * Formal specification of Cody's message history validation (`validate_history`
- * in src/main.rs) and the structural invariants it enforces when the model
+ * in src/lib.rs) and the structural invariants it enforces when the model
  * rewrites `context.json` to compact its conversation history.
  *
  * A message is modeled as a record:
@@ -23,7 +23,7 @@ AssistantMsg(useIds) ==
     [role |-> "assistant", hasContent |-> TRUE, toolUses |-> useIds, toolResults |-> {}]
 
 (*
- * Exact formalization of `validate_history` (src/main.rs).
+ * Exact formalization of `validate_history` (src/lib.rs).
  *
  * Walks `msgs` left-to-right maintaining the set `pending` of unmatched
  * `tool_use` IDs from the preceding assistant message:
@@ -85,7 +85,7 @@ EveryToolUseMatched(msgs) ==
             /\ msgs[i].toolUses \subseteq msgs[i + 1].toolResults
 
 (*
- * Turn-append operations performed by Cody's main loop (src/main.rs).
+ * Turn-append operations performed by Cody's main loop (src/lib.rs).
  *)
 AppendToolTurn(msgs, toolIds) ==
     msgs \o <<AssistantMsg(toolIds), UserMsg(toolIds)>>

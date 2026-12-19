@@ -1,6 +1,6 @@
 //! Provider API client over HTTP.
 
-use crate::{chat, provider::Provider};
+use crate::{chat, provider::Provider, ui::Output};
 use serde_json::{Value, json};
 use std::time::Duration;
 use ureq::Agent;
@@ -8,7 +8,7 @@ use ureq::tls::{PemItem, RootCerts, TlsConfig};
 
 /// Trust roots: the PEM bundle in `SSL_CERT_FILE` when set (sandboxes that intercept TLS,
 /// such as Runta, point it at a bundle holding their CA), otherwise Mozilla's roots.
-fn root_certs() -> RootCerts {
+fn root_certs(output: Output) -> RootCerts {
     let Some(path) = std::env::var_os("SSL_CERT_FILE") else {
         return RootCerts::WebPki;
     };
@@ -20,7 +20,7 @@ fn root_certs() -> RootCerts {
             })
             .collect(),
         Err(e) => {
-            eprintln!("[cody] ignoring SSL_CERT_FILE {}: {e}", path.to_string_lossy());
+            output.log(format_args!("[cody] ignoring SSL_CERT_FILE {}: {e}", path.to_string_lossy()));
             Vec::new()
         }
     };
@@ -28,11 +28,14 @@ fn root_certs() -> RootCerts {
 }
 
 /// TLS for every request Cody makes.
-pub fn tls() -> TlsConfig {
+pub fn tls(output: Output) -> TlsConfig {
     // ring instead of aws-lc so the binary builds statically for musl without a C toolchain for it.
     #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    TlsConfig::builder().root_certs(root_certs()).build()
+    let crypto = rustls::crypto::ring::default_provider();
+    TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(crypto.into())
+        .root_certs(root_certs(output))
+        .build()
 }
 
 const BETAS: &[&str] = &["thinking-binding-controls-2026-08-01", "server-side-fallback-2026-07-01"];
@@ -41,22 +44,22 @@ pub struct Client {
     agent: Agent,
     pub provider: Provider,
     stream: bool,
-    rpc: bool,
+    output: Output,
     fallbacks: bool,
     betas: String,
 }
 
 impl Client {
-    pub fn new(provider: Provider, fallbacks: bool, stream: bool, rpc: bool) -> Self {
+    pub fn new(provider: Provider, fallbacks: bool, stream: bool, output: Output) -> Self {
         let agent: Agent = Agent::config_builder()
-            .tls_config(tls())
+            .tls_config(tls(output))
             .timeout_global(Some(Duration::from_secs(20 * 60)))
             .max_redirects(0)
             .http_status_as_error(false)
             .build()
             .into();
         let betas: Vec<_> = BETAS.iter().copied().filter(|b| fallbacks || !b.starts_with("server-side-fallback")).collect();
-        Self { agent, provider, fallbacks, stream, rpc, betas: betas.join(",") }
+        Self { agent, provider, fallbacks, stream, output, betas: betas.join(",") }
     }
 
     pub fn create(
@@ -160,6 +163,7 @@ impl Client {
     }
 
     /// The provider's own model listing, unfiltered.
+    #[cfg(feature = "cli")]
     pub fn models(&self) -> Result<Value, String> {
         let url = &self.provider.url;
         let base = ["/chat/completions", "/responses", "/messages"].iter().find_map(|s| url.strip_suffix(s)).unwrap_or(url);
@@ -181,7 +185,7 @@ impl Client {
         for attempt in 0..8u32 {
             if attempt > 0 {
                 let backoff = Duration::from_secs((2u64 << attempt.min(5)).min(60));
-                eprintln!("[cody] retrying in {}s after: {last_err}", backoff.as_secs());
+                self.output.log(format_args!("[cody] retrying in {}s after: {last_err}", backoff.as_secs()));
                 std::thread::sleep(backoff);
             }
             let req = self.authorize(self.agent.post(&self.provider.url).header("content-type", "application/json"));
@@ -203,7 +207,7 @@ impl Client {
                 return crate::stream::read(
                     std::io::BufReader::new(resp.body_mut().as_reader()),
                     &self.provider,
-                    self.rpc,
+                    self.output,
                 );
             }
             let text = resp.body_mut().read_to_string().unwrap_or_default();

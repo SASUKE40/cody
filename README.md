@@ -4,13 +4,13 @@
 
 # Cody
 
-Cody is a coding agent for the terminal and desktop.<br>
+Cody is a coding agent for terminals, desktops and Rust apps.<br>
 It uses one Python tool, [`code`](docs/reference.md#how-it-works), to edit files and run tests.
 
 [![Latest release](https://img.shields.io/github/v/release/SASUKE40/cody?color=14171f&label=release)](https://github.com/SASUKE40/cody/releases/latest)
 [![GitHub stars](https://img.shields.io/github/stars/SASUKE40/cody?color=14171f&style=flat)](https://github.com/SASUKE40/cody/stargazers)
 
-[Website](https://sasuke40.github.io/cody/) · [Reference](docs/reference.md) · [Benchmarks](docs/reference.md#compare-cody-and-pi) · [TLA+ model](spec/README.md)
+[Website](https://sasuke40.github.io/cody/) · [Reference](docs/reference.md) · [Rust library](docs/rust.md) · [Benchmarks](docs/reference.md#compare-cody-and-pi) · [TLA+ model](spec/README.md)
 
 </div>
 

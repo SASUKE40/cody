@@ -1,12 +1,18 @@
-use crate::{execution, provider, session};
+use crate::execution;
+#[cfg(feature = "cli")]
+use crate::{provider, session};
+#[cfg(feature = "cli")]
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Args {
     pub interactive: bool,
+    #[cfg(feature = "cli")]
     pub tui: bool,
+    #[cfg(feature = "cli")]
     pub models: bool,
+    #[cfg(feature = "cli")]
     pub worker_args: Vec<String>,
     pub rpc: bool,
     pub stream: bool,
@@ -20,6 +26,8 @@ pub struct Args {
     pub skills: Vec<String>,
     pub extensions: Vec<String>,
 
+    pub cwd: PathBuf,
+    pub api_key: Option<String>,
     pub task: String,
     pub images: Vec<serde_json::Value>,
     pub provider: Option<String>,
@@ -34,6 +42,7 @@ pub struct Args {
     pub fallbacks: bool,
 }
 
+#[cfg(feature = "cli")]
 pub const USAGE: &str = "usage: cody [options] [task] | cody [options] --task-file <path>
 
 sessions:
@@ -81,16 +90,39 @@ examples:
   cody --model ollama/qwen3 'run the tests'
   cody --base-url http://localhost:4000/v1 --model my-model 'review my changes'";
 
+impl Args {
+    pub fn new() -> Self {
+        Self {
+            effort: "auto".into(),
+            code_timeout: 1800,
+            state_dir: PathBuf::from(".cody"),
+            python: if cfg!(windows) { "python" } else { "python3" }.into(),
+            fallbacks: true,
+            context_tokens: 64000,
+            cwd: ".".into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.effort.as_str(), "auto" | "low" | "medium" | "high" | "xhigh" | "max") {
+            return Err("expected --effort auto, low, medium, high, xhigh or max".into());
+        }
+        if self.budget.is_some_and(|v| !v.is_finite() || v <= 0.0)
+            || self.tokens == Some(0)
+            || self.max_tokens == Some(0)
+            || self.code_timeout == 0
+            || !(128..=100_000_000).contains(&self.context_tokens)
+        {
+            return Err("expected positive budgets and limits and a context threshold of 128..100000000".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "cli")]
 pub fn parse_args() -> Result<Args, String> {
-    let mut a = Args {
-        effort: "auto".into(),
-        code_timeout: 1800,
-        state_dir: PathBuf::from(".cody"),
-        python: if cfg!(windows) { "python" } else { "python3" }.into(),
-        fallbacks: true,
-        context_tokens: 64000,
-        ..Args::default()
-    };
+    let mut a = Args::new();
     let argv: Vec<_> = std::env::args().skip(1).collect();
     let mut it = argv.iter().cloned();
     let mut select = false;
@@ -173,12 +205,7 @@ pub fn parse_args() -> Result<Args, String> {
             "--provider" => a.provider = Some(val(&arg)?),
             "--model" => a.model = Some(val(&arg)?),
             "--base-url" => a.base_url = Some(val(&arg)?),
-            "--effort" => {
-                a.effort = val(&arg)?;
-                if !matches!(a.effort.as_str(), "auto" | "low" | "medium" | "high" | "xhigh" | "max") {
-                    return Err("expected --effort auto, low, medium, high, xhigh or max".into());
-                }
-            }
+            "--effort" => a.effort = val(&arg)?,
             "--max-tokens" => a.max_tokens = Some(val(&arg)?.parse().map_err(|e| format!("--max-tokens: {e}"))?),
             "--max-turns" => a.max_turns = Some(val(&arg)?.parse().map_err(|e| format!("--max-turns: {e}"))?),
             "--code-timeout" => a.code_timeout = val(&arg)?.parse().map_err(|e| format!("--code-timeout: {e}"))?,
@@ -208,14 +235,7 @@ pub fn parse_args() -> Result<Args, String> {
     if !task_parts.is_empty() {
         a.task = task_parts.join(" ");
     }
-    if a.budget.is_some_and(|v| !v.is_finite() || v <= 0.0)
-        || a.tokens == Some(0)
-        || a.max_tokens == Some(0)
-        || a.code_timeout == 0
-        || !(128..=100_000_000).contains(&a.context_tokens)
-    {
-        return Err("expected positive budgets and limits and a context threshold of 128..100000000".into());
-    }
+    a.validate()?;
     if a.rpc && (select || !a.task.is_empty() || !a.images.is_empty()) {
         return Err("RPC requires prompt requests and cannot prompt for session selection".into());
     }

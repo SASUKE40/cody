@@ -1,5 +1,5 @@
 //! The run as an ATIF trajectory (Agent Trajectory Interchange Format, used by Harbor):
-//! https://docs.harborframework.com/agents/atif
+//! <https://docs.harborframework.com/agents/atif>
 //!
 //! `trajectory.json` is rewritten after every step, so a run that is killed part way
 //! still leaves a valid trajectory with running totals in `final_metrics`.
