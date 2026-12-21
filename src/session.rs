@@ -9,6 +9,8 @@ use std::{
 pub struct Session {
     pub id: String,
     pub task: String,
+    /// What the user has asked for since the last answer. Compaction keeps it whole, like the task.
+    pub current: Vec<String>,
     pub history: Vec<Value>,
     pub resumed: bool,
     file: PathBuf,
@@ -66,7 +68,7 @@ impl Session {
         }
         let cwd = &args.cwd;
         let resumed = args.resume.is_some();
-        let (id, task, mut history) = if let Some(prefix) = &args.resume {
+        let (id, task, current, mut history) = if let Some(prefix) = &args.resume {
             let ids = list(&args.state_dir)?;
             let mut matches = ids.iter().filter(|s| s.starts_with(prefix));
             let id = matches.next().ok_or("no matching session")?.clone();
@@ -85,7 +87,16 @@ impl Session {
                 args.model = v["model"].as_str().map(str::to_owned);
             }
             let mut history = v["messages"].as_array().ok_or("invalid session")?.clone();
-            if history.last().is_some_and(|m| m["role"] == "assistant") && args.task.is_empty() {
+            let answered = history.last().is_some_and(|m| m["role"] == "assistant");
+            // A new message adds to a request that an error or a cancel left unanswered.
+            let mut current: Vec<String> = v["current"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect();
+            if !args.task.is_empty() {
+                if answered {
+                    current.clear();
+                }
+                current.push(args.task.clone());
+            }
+            if answered && args.task.is_empty() {
                 args.task = "Continue from the previous response. Check for unfinished work.".into();
             }
             context::note(
@@ -103,9 +114,10 @@ impl Session {
             if !args.task.is_empty() {
                 context::note(&mut history, &args.task);
             }
-            (id, v["task"].as_str().ok_or("missing original task")?.to_string(), validate_history(&Value::Array(history), false)?)
+            let task = v["task"].as_str().ok_or("missing original task")?.to_string();
+            (id, task, current, validate_history(&Value::Array(history), false)?)
         } else {
-            (atif::uuid4(), args.task.clone(), Vec::new())
+            (atif::uuid4(), args.task.clone(), Vec::new(), Vec::new())
         };
         if !resumed {
             context::note(&mut history, &task);
@@ -116,7 +128,11 @@ impl Session {
         let file = folder.join(format!("{id}.json"));
         let metadata = json!({"cwd":cwd,"task":task,"provider":provider.name,"model":provider.model,
                             "mode":args.mode.name(),"ask":args.ask});
-        Ok((Self { id, task, history, resumed, file, metadata }, provider))
+        Ok((Self { id, task, current, history, resumed, file, metadata }, provider))
+    }
+
+    pub fn compact(&mut self, limit: usize, force: bool) -> bool {
+        context::compact(&mut self.history, &self.task, &self.current, limit, force)
     }
 
     pub fn pending(&self, calls: &[Value]) -> io::Result<()> {
@@ -136,6 +152,7 @@ impl Session {
         let f = options.write(true).create_new(true).open(&tmp)?;
         let mut out = self.metadata.clone();
         out["messages"] = json!(self.history);
+        out["current"] = json!(self.current);
         if let Some(s) = interrupted {
             out["interrupted"] = json!(s);
         }

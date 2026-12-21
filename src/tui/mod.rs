@@ -63,6 +63,46 @@ impl Editor {
         self.cursor = self.text.len();
     }
 
+    // Where the line with the cursor starts and ends.
+    fn line(&self) -> (usize, usize) {
+        let start = self.text[..self.cursor].iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
+        let end = self.text[self.cursor..].iter().position(|c| *c == '\n').map_or(self.text.len(), |i| self.cursor + i);
+        (start, end)
+    }
+
+    // Move to the line above or below. False when there is none.
+    fn step(&mut self, up: bool) -> bool {
+        let (start, end) = self.line();
+        let column = self.cursor - start;
+        if up && start > 0 {
+            self.cursor = start - 1;
+        } else if !up && end < self.text.len() {
+            self.cursor = end + 1;
+        } else {
+            return false;
+        }
+        let (start, end) = self.line();
+        self.cursor = (start + column).min(end);
+        true
+    }
+
+    // Where the word before the cursor starts, or the one after it ends.
+    fn word(&self, back: bool) -> usize {
+        let mut at = self.cursor;
+        let next = |at: usize| if back { at.checked_sub(1) } else { Some(at) }.and_then(|i| self.text.get(i)).copied();
+        for letters in [false, true] {
+            while next(at).is_some_and(|c| (c.is_alphanumeric() || c == '_') == letters) {
+                at = if back { at - 1 } else { at + 1 };
+            }
+        }
+        at
+    }
+
+    fn cut(&mut self, from: usize, to: usize) {
+        self.text.drain(from..to);
+        self.cursor = from;
+    }
+
     fn take(&mut self) -> String {
         self.cursor = 0;
         self.back = 0;
@@ -81,7 +121,11 @@ fn help() -> String {
     let keys = [
         ("Enter", "Send, or steer a running task"),
         ("Alt+Enter", "New line"),
-        ("↑ ↓", "Earlier and later messages"),
+        ("↑ ↓", "Move between lines, then earlier and later messages"),
+        ("Ctrl+A Ctrl+E", "Start and end of the line"),
+        ("Alt+← Alt+→", "Move by word"),
+        ("Ctrl+W Ctrl+K", "Delete the word before, or the rest of the line"),
+        ("Ctrl+O", "Show or fold long code and output"),
         ("PgUp PgDn", "Scroll"),
         ("Esc", "Cancel at the next action, or clear the draft"),
         ("Ctrl+C", "Quit"),
@@ -125,7 +169,13 @@ struct App {
     busy: bool,
     pending: Option<String>,
     status: String,
+    /// When the running task started.
+    since: Instant,
     scroll: usize,
+    /// Whether long code and output show in full.
+    unfolded: bool,
+    /// Whether the code under review starts above the screen.
+    more: bool,
     /// The working folder, with the home folder written as a tilde.
     folder: String,
     usage: Usage,
@@ -143,7 +193,34 @@ struct App {
 }
 
 impl App {
-    fn start(&mut self) -> io::Result<()> {
+    fn new(mut args: Args, model: String, folder: String) -> Self {
+        Self {
+            images: std::mem::take(&mut args.images),
+            args,
+            model,
+            worker: None,
+            editor: Editor::default(),
+            messages: Vec::new(),
+            pending: None,
+            busy: false,
+            status: String::new(),
+            since: Instant::now(),
+            scroll: 0,
+            unfolded: false,
+            more: false,
+            folder,
+            usage: Usage::default(),
+            light: None,
+            pick: 0,
+            listed: HashMap::new(),
+            listing: None,
+            ready: Vec::new(),
+            checking: None,
+            checked: false,
+        }
+    }
+
+    fn flags(&self) -> Vec<String> {
         let a = &self.args;
         let mut flags = a.worker_args.clone();
         for (flag, value) in [("--provider", &a.provider), ("--model", &a.model), ("--base-url", &a.base_url)] {
@@ -158,7 +235,11 @@ impl App {
                 flags.extend(["--session".into(), id.clone()]);
             }
         }
-        self.worker = Some(Worker::start(&flags)?);
+        flags
+    }
+
+    fn start(&mut self) -> io::Result<()> {
+        self.worker = Some(Worker::start(&self.flags())?);
         self.usage = Usage::default();
         Ok(())
     }
@@ -298,6 +379,9 @@ impl App {
                     n => format!("{text}\n[{n} images]"),
                 };
                 self.push("You", sent);
+                if !self.busy {
+                    self.since = Instant::now();
+                }
                 self.busy = true;
                 self.status = "Thinking".into();
             }
@@ -332,6 +416,14 @@ impl App {
             }
             self.busy = false;
             self.pending = None;
+            // The engine ends after anything but an answer. The next message
+            // starts another one, which picks up this conversation.
+            if let Some(id) = r["session_id"].as_str() {
+                self.args.resume = Some(id.into());
+            }
+            if reason != "done" {
+                self.worker = None;
+            }
             // The bottom line already shows what a finished task used.
             self.status = if reason == "done" { String::new() } else { reason.replace('_', " ") };
         } else {
@@ -463,6 +555,7 @@ impl App {
 
     fn key(&mut self, k: event::KeyEvent, ctrl: bool, page: usize) -> io::Result<bool> {
         use KeyCode::*;
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
         let e = &mut self.editor;
         match k.code {
             PageUp => self.scroll = self.scroll.saturating_add(page),
@@ -470,6 +563,7 @@ impl App {
             Char('c') if ctrl && (!self.busy || self.status == "Cancelling") => return Ok(false),
             Esc | Char('c') if self.busy && (k.code == Esc || ctrl) => self.cancel()?,
             Char('d') if ctrl && e.text.is_empty() && !self.busy => return Ok(false),
+            Char('o') if ctrl => self.unfolded = !self.unfolded,
             Char('y' | 'n') if ctrl && self.pending.is_some() && k.kind == KeyEventKind::Press => {
                 let allow = k.code == Char('y');
                 let token = self.pending.take().unwrap();
@@ -483,12 +577,22 @@ impl App {
                 let text = e.take();
                 return self.submit(text, true);
             }
+            Char('b') | Left if alt || (ctrl && k.code == Left) => e.cursor = e.word(true),
+            Char('f') | Right if alt || (ctrl && k.code == Right) => e.cursor = e.word(false),
+            Char('a') if ctrl => e.cursor = e.line().0,
+            Char('e') if ctrl => e.cursor = e.line().1,
+            Char('k') if ctrl => e.cut(e.cursor, e.line().1),
+            Char('w') if ctrl => e.cut(e.word(true), e.cursor),
+            Backspace if alt => e.cut(e.word(true), e.cursor),
             Char(c) if !ctrl => e.insert(&c.to_string()),
             Char('u') if ctrl => {
                 e.take();
             }
-            Up => e.recall(true),
-            Down => e.recall(false),
+            Up | Down => {
+                if !e.step(k.code == Up) {
+                    e.recall(k.code == Up);
+                }
+            }
             Home => e.cursor = 0,
             End => e.cursor = e.text.len(),
             Left => e.cursor = e.cursor.saturating_sub(1),
@@ -565,27 +669,7 @@ fn chat(mut args: Args) -> io::Result<i32> {
         .map(|p| format!("{} / {}", p.name, p.model))
         .unwrap_or_else(|_| "/model".into());
     let first = std::mem::take(&mut args.task);
-    let mut app = App {
-        images: std::mem::take(&mut args.images),
-        args,
-        model,
-        worker: None,
-        editor: Editor::default(),
-        messages: Vec::new(),
-        pending: None,
-        busy: false,
-        status: String::new(),
-        scroll: 0,
-        folder,
-        usage: Usage::default(),
-        light: None,
-        pick: 0,
-        listed: HashMap::new(),
-        listing: None,
-        ready: Vec::new(),
-        checking: None,
-        checked: false,
-    };
+    let mut app = App::new(args, model, folder);
     terminal::enable_raw_mode()?;
     let _screen = Screen;
     app.light = light();
@@ -594,10 +678,14 @@ fn chat(mut args: Args) -> io::Result<i32> {
         return Ok(0);
     }
     let mut changed = true;
+    let mut ticked = Instant::now();
     loop {
         if app.update() || changed {
             app.draw()?;
             changed = false;
+        } else if app.busy && app.pending.is_none() && ticked.elapsed() >= view::TICK {
+            app.tick()?;
+            ticked = Instant::now();
         }
         if event::poll(Duration::from_millis(40))? {
             if !app.input(event::read()?)? {
@@ -625,6 +713,40 @@ mod tests {
         editor.recall(false);
         assert_eq!(editor.take(), "aβ\n界");
         assert_eq!(editor.cursor, 0);
+    }
+
+    #[test]
+    fn move_and_delete_by_line_and_word() {
+        let mut e = Editor::default();
+        e.history.push("previous".into());
+        e.set("first line\nab\nthird one");
+        assert_eq!((e.cursor, e.line()), (23, (14, 23)));
+        // The column is kept where the line is long enough, then history begins.
+        assert!(e.step(true) && e.cursor == 13 && e.step(true) && e.cursor == 2 && !e.step(true));
+        assert!(e.step(false) && e.cursor == 13 && e.step(false) && !e.step(false));
+        e.cursor = e.text.len();
+        assert_eq!(e.word(true), 20);
+        e.cut(e.word(true), e.cursor);
+        assert_eq!(e.text.iter().collect::<String>(), "first line\nab\nthird ");
+        e.cursor = 0;
+        assert_eq!((e.word(true), e.word(false)), (0, 5));
+        e.cut(5, e.line().1);
+        assert_eq!(e.take(), "first\nab\nthird ");
+        assert_eq!((e.word(true), e.word(false), e.line(), e.step(true)), (0, 0, (0, 0), false));
+    }
+
+    #[test]
+    fn a_stopped_conversation_resumes_with_the_next_message() {
+        let mut app = App::new(Args { resume: Some(String::new()), ..Args::new() }, String::new(), String::new());
+        assert!(app.flags().contains(&"--continue".into()));
+        for reason in ["api_error", "cancelled", "done"] {
+            app.busy = true;
+            app.receive(json!({"id":"prompt", "result":{"exit_reason":reason, "session_id":"abc", "error":null}}));
+            assert!(!app.busy);
+            assert!(app.flags().ends_with(&["--session".into(), "abc".into()]), "{reason}: {:?}", app.flags());
+        }
+        app.submit("/new".into(), true).unwrap();
+        assert!(app.flags().is_empty());
     }
 
     #[test]

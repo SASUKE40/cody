@@ -1,5 +1,5 @@
 //! Local context reduction. Preserve instructions outside history, the original
-//! task, and recent assistant/result pairs. Never run code during compaction.
+//! task, the current request, and recent assistant/result pairs. Never run code during compaction.
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -106,6 +106,14 @@ fn excerpt(s: &str, n: usize) -> String {
     format!("{head} … {tail}")
 }
 
+// The blocks of a message. A model may write its text as a plain string.
+fn blocks(message: &Value) -> Vec<Value> {
+    match &message["content"] {
+        Value::String(text) => vec![json!({"type":"text","text":text})],
+        content => content.as_array().cloned().unwrap_or_default(),
+    }
+}
+
 fn images(message: &Value) -> impl Iterator<Item = &Value> {
     message["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "image")
 }
@@ -118,14 +126,15 @@ fn size(messages: &[Value]) -> usize {
 }
 
 // Keep tool results next to their calls even when a single result dominates.
-pub fn compact(history: &mut Vec<Value>, task: &str, limit: usize, force: bool) -> bool {
+// `current` is what the user has asked for since the last answer, when that is not the task.
+pub fn compact(history: &mut Vec<Value>, task: &str, current: &[String], limit: usize, force: bool) -> bool {
     let before = size(history);
     if history.len() < 3 || (!force && before <= limit) {
         return false;
     }
     let target = if force { limit.min(before / 2) } else { limit * 3 / 4 };
     let mut start = history.len();
-    let mut used = task.len();
+    let mut used = task.len() + current.iter().map(String::len).sum::<usize>();
     // Select only complete pairs. The last user message may contain steering.
     while start >= 3 && history[start - 2]["role"] == "assistant" && history[start - 1]["role"] == "user" {
         let bytes = size(&history[start - 2..start]);
@@ -152,35 +161,40 @@ pub fn compact(history: &mut Vec<Value>, task: &str, limit: usize, force: bool) 
     let mut notes = Vec::new();
     let mut errors = Vec::new();
     let mut edits = std::collections::BTreeSet::new();
-    for m in &history[..start] {
-        if let Some(text) = m["content"].as_str() {
-            notes.push(excerpt(text, 500));
-        }
-        if let Some(blocks) = m["content"].as_array() {
-            for b in blocks {
-                if b["type"] == "tool_result" {
-                    let output = b["content"].as_str().unwrap_or("");
-                    edits.extend(output.lines().filter_map(|line| line.strip_prefix("Edited ")));
-                    if b["is_error"] == true {
-                        errors.push(excerpt(output, 300));
-                    }
-                } else if let Some(s) = b["text"].as_str().or_else(|| b["input"]["code"].as_str())
-                    && s != task
-                    && !s.starts_with("[turn ")
-                {
-                    notes.push(excerpt(s, 400));
-                }
+    // The task and the current requests keep the images that follow them. The
+    // task opens the history, even when the model has reworded it.
+    let mut kept: Vec<(&str, Vec<Value>)> = std::iter::once(task).chain(current.iter().map(String::as_str)).map(|s| (s, vec![])).collect();
+    let mut owner = Some(0);
+    let mut dropped = 0;
+    for (i, b) in history[..start].iter().flat_map(blocks).enumerate() {
+        if b["type"] == "tool_result" {
+            let output = b["content"].as_str().unwrap_or("");
+            edits.extend(output.lines().filter_map(|line| line.strip_prefix("Edited ")).map(str::to_owned));
+            if b["is_error"] == true {
+                errors.push(excerpt(output, 300));
+            }
+        } else if b["type"] == "image" {
+            match owner {
+                Some(k) => kept[k].1.push(b),
+                None => dropped += 1,
+            }
+        } else if let Some(s) = b["text"].as_str().or_else(|| b["input"]["code"].as_str()) {
+            let same = kept.iter().rposition(|(text, _)| *text == s);
+            owner = if i == 0 { Some(0) } else { same };
+            if same.is_none() && !s.starts_with("[turn ") {
+                notes.push(excerpt(s, 400));
             }
         }
     }
-    // The task keeps its images. Later ones go with their messages.
-    let dropped = history[1..start].iter().flat_map(images).count();
     if dropped > 0 {
         notes.push(format!("[{dropped} earlier images dropped]"));
     }
+    let mut kept = kept.into_iter();
     let mut reduced = vec![];
-    note(&mut reduced, task);
-    attach(&mut reduced, images(&history[0]).cloned().collect());
+    if let Some((task, images)) = kept.next() {
+        note(&mut reduced, task);
+        attach(&mut reduced, images);
+    }
     let summary = format!(
         "Files reported edited: {}\nEarlier work (excerpts):\n{}\nRecent errors:\n{}",
         excerpt(&edits.into_iter().collect::<Vec<_>>().join(", "), target / 12),
@@ -189,6 +203,12 @@ pub fn compact(history: &mut Vec<Value>, task: &str, limit: usize, force: bool) 
     );
     if start > 1 || !notes.is_empty() || !errors.is_empty() {
         note(&mut reduced, &summary);
+    }
+    // Requests come after the older work, unless the recent messages still hold them.
+    let recent: Vec<Value> = tail.iter().flat_map(blocks).collect();
+    for (text, images) in kept.filter(|(text, _)| !recent.iter().any(|b| b["text"] == *text)) {
+        note(&mut reduced, text);
+        attach(&mut reduced, images);
     }
     reduced.extend(tail);
     if size(&reduced) >= before {
@@ -217,10 +237,43 @@ mod tests {
                 attach(&mut history, vec![image("later")]);
             }
         }
-        assert!(compact(&mut history, "task", 9000, false));
+        assert!(compact(&mut history, "task", &[], 9000, false));
         assert_eq!(history[0]["content"][0]["text"], "task");
         assert_eq!(history[0]["content"][1], image(&big));
         assert!(history[0]["content"][2]["text"].as_str().unwrap().contains("[1 earlier images dropped]"));
         assert!(!serde_json::to_string(&history).unwrap().contains("later"));
+    }
+
+    #[test]
+    fn the_current_request_survives_repeated_compaction() {
+        let image = |data: &str| json!({"type":"image", "source":{"type":"base64", "media_type":"image/png", "data":data}});
+        let request = format!("second {} keep the API {}", "a".repeat(600), "b".repeat(600));
+        let steer = format!("steer {} never push {}", "c".repeat(600), "d".repeat(600));
+        let mut history = vec![];
+        note(&mut history, "task");
+        history.push(json!({"role":"assistant", "content":[{"type":"text", "text":"done"}]}));
+        note(&mut history, &request);
+        attach(&mut history, vec![image("current")]);
+        let mut current = vec![request.clone()];
+        let whole = |history: &[Value], text: &str| history.iter().flat_map(blocks).filter(|b| b["text"] == text).count();
+        for i in 0..60 {
+            history.push(json!({"role":"assistant", "content":[{"type":"text", "text":"x".repeat(400)}]}));
+            note(&mut history, &format!("note {i}"));
+            if i == 10 {
+                note(&mut history, &steer);
+                current.push(steer.clone());
+            }
+            compact(&mut history, "task", &current, 9000, false);
+            assert_eq!(whole(&history, &request), 1, "round {i}");
+            assert_eq!(whole(&history, &steer), usize::from(i >= 10), "round {i}");
+            assert_eq!(history.iter().flat_map(images).count(), 1, "round {i}");
+        }
+        assert!(history.len() < 60);
+        // Once a new request replaces them, they are older work like any other.
+        history.push(json!({"role":"assistant", "content":[{"type":"text", "text":"x".repeat(9000)}]}));
+        note(&mut history, "third");
+        assert!(compact(&mut history, "task", &["third".into()], 9000, true));
+        assert_eq!((whole(&history, &request), whole(&history, "third")), (0, 1));
+        assert_eq!(history.iter().flat_map(images).count(), 0);
     }
 }

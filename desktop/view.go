@@ -5,6 +5,7 @@ package main
 
 import (
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -49,6 +50,33 @@ func (a *app) view() {
 
 func tip(text string, key ui.Key) string { return text + " (" + ui.ShortcutText(ui.Cmd, key) + ")" }
 
+// day names the part of the chat list that a time belongs to.
+func day(at, now time.Time) string {
+	start := func(back int) time.Time {
+		return time.Date(now.Year(), now.Month(), now.Day()-back, 0, 0, 0, 0, now.Location())
+	}
+	switch {
+	case !at.Before(start(0)):
+		return "Today"
+	case !at.Before(start(1)):
+		return "Yesterday"
+	case !at.Before(start(7)):
+		return "Previous 7 days"
+	}
+	return "Earlier"
+}
+
+// place names the folder Cody works in.
+func place(w Workspace) string {
+	if home, err := os.UserHomeDir(); err == nil && w.Path == home {
+		return "Home folder"
+	}
+	if w.Name == "" {
+		return "Open project"
+	}
+	return w.Name
+}
+
 func (a *app) sidebar(bar ui.Reader[ui.TitleBar]) {
 	size := a.c.Size()
 	narrow := func() bool { return size.Get().Width < 950 }
@@ -82,13 +110,9 @@ func (a *app) sidebar(bar ui.Reader[ui.TitleBar]) {
 		ui.ScrollView().Label("Project chats").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Dynamic(func() {
 				now := time.Now()
-				today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).UnixMilli()
 				group := ""
 				for _, item := range a.sessions.Get() {
-					date := "Earlier"
-					if item.Updated >= today {
-						date = "Today"
-					}
+					date := day(time.UnixMilli(item.Updated), now)
 					if group != date {
 						group = date
 						ui.Text(date).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(muted), s.Margin(14, 10, 4, 10))
@@ -192,7 +216,11 @@ func (a *app) row(e *entry, _ ui.ListRow) {
 			})
 		case answered:
 			ui.Row().Style(s.Align(s.Start), s.Gap(12), s.Margin(14, 0)).Children(func() {
-				ui.Image(logo).Style(s.Width(22), s.Height(22), s.NoShrink(true), s.Margin(1, 0, 0, 0))
+				ui.Box().Style(s.Width(22), s.Height(22), s.NoShrink(true), s.Margin(1, 0, 0, 0)).Children(func() {
+					if e.first {
+						ui.Image(logo).Style(s.Width(22), s.Height(22))
+					}
+				})
 				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					if e.done.Peek() {
 						markdown.View(e.text, &a.md)
@@ -206,7 +234,11 @@ func (a *app) row(e *entry, _ ui.ListRow) {
 		case remark:
 			ui.Text(e.text).Style(note)
 		case live:
-			ui.Text(a.status).Style(note)
+			ui.Row().Hidden(func() bool { return a.status.Get() == "" }).Style(note, s.Gap(8)).Children(func() {
+				ui.Spinner().Label("Working").Style(s.Width(14), s.Height(14))
+				ui.Text(a.status)
+				ui.Text(a.elapsed)
+			})
 		}
 	})
 }
@@ -237,7 +269,10 @@ func (a *app) python(e *entry, indent float32) {
 					return "Python · Stopped"
 				}
 				return "Python"
-			})
+			}).Style(s.NoShrink(true), s.When(func() bool { return e.state.Get() == failed }, s.TextColor(warn)))
+			ui.Text(func() string { return about(e.text.Get()) }).
+				Style(s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.FontWeight(s.Regular), s.TextColor(muted))
+			ui.Text(e.took).Style(s.NoShrink(true), s.FontWeight(s.Regular), s.TextColor(muted))
 		})
 		part.Panel(func(ui.Element) {
 			pre(e.text, s.Background(code), s.TextColor(s.Hex("#e9ecf4")))
@@ -329,7 +364,14 @@ func (a *app) composer() {
 
 		ui.Row().Style(s.Gap(9), s.Margin(10, 0, 0, 0)).Children(func() {
 			tool("plus", "Attach images or files", "Attach images or files", 17).OnClick(a.pickFiles).Style(s.Padding(5))
-			ui.Spacer()
+			// Python runs here without asking, so the folder is always in view.
+			ui.Row().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				button("Project folder", func() {
+					glyph("folder", 15)
+					ui.Text(func() string { return place(a.project.Get()) }).Style(s.SingleLine(true))
+				}).Tooltip(func() string { return tip(a.project.Get().Path, ui.KeyO) }).Disabled(a.busy).OnClick(a.openProject).
+					Style(s.Padding(5, 8), s.Gap(6), s.FontSize(12.5), s.MaxWidth(s.Percent(100)), quiet)
+			})
 			button("Model", func() {
 				ui.DynamicOn(func() string { return a.settings.Get().Provider }, mark)
 				ui.Text(func() string {

@@ -5,6 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Cody — One loop. One tool.</title>
   <meta name="description" content="Cody is a Rust coding agent that edits files and runs tests in a persistent Python session.">
+  <meta property="og:title" content="Cody — One loop. One tool.">
+  <meta property="og:description" content="A coding agent for your terminal and desktop that works by writing Python.">
+  <meta property="og:image" content="https://sasuke40.github.io/cody/assets/desktop-light.png">
+  <script>
+    // Choose the theme before the first paint, so that a dark page never flashes white.
+    let dark = matchMedia("(prefers-color-scheme: dark)").matches;
+    try { dark = (localStorage.getItem("cody-theme") || (dark ? "dark" : "light")) === "dark"; } catch { /* Storage may be disabled. */ }
+    document.documentElement.classList.toggle("dark", dark);
+  </script>
   <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
   <link rel="preload" href="assets/manrope.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
@@ -20,6 +29,13 @@
   <header>
     <div class="wrap bar">
       <a class="brand" href="./"><img src="assets/logo.svg" alt="" width="32" height="32">Cody</a>
+      <nav aria-label="Main">
+        <a class="near" href="#how">How it works</a>
+        <a class="near" href="#start">Install</a>
+        <a class="near" href="#desktop">Desktop</a>
+        <a href="https://github.com/SASUKE40/cody/blob/main/docs/reference.md">Docs</a>
+        <a href="https://github.com/SASUKE40/cody">GitHub</a>
+      </nav>
       <button class="theme" aria-label="Toggle dark mode" aria-pressed="false" hidden>
         <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 13A9 9 0 0 1 11 3.2 9 9 0 1 0 20.8 13Z"/></svg>
         <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
@@ -31,7 +47,7 @@
     <section class="wrap hero" aria-labelledby="title">
       <div>
         <h1 id="title">One loop.<br><span>One tool.</span></h1>
-        <p>A coding agent with only one code tool.</p>
+        <p>Cody is a coding agent for your terminal and desktop. It reads, edits and tests your code by writing Python.</p>
         <div class="links">
           <a class="button primary" href="#start">Install Cody</a>
           <a class="button" href="https://github.com/SASUKE40/cody">
@@ -50,6 +66,7 @@
       <div class="wrap split">
         <div>
           <h2>How it works</h2>
+          <p>The model writes Python and Cody runs it in one session. Files it has read and values it has worked out are still there for the next step.</p>
           <div class="steps" role="group" aria-label="Example steps">
             <button aria-pressed="true" aria-controls="read">Read the file</button>
             <button aria-pressed="false" aria-controls="edit">Fix the bug</button>
@@ -91,9 +108,25 @@ result = subprocess.<i>run</i>(cmd, check=True)</pre>
       <div class="instructions">
         <div>
           <h2>Install</h2>
+          <p>Cody needs <a href="https://www.python.org/downloads/">Python 3</a>.</p>
         </div>
         <div>
-          <div class="command"><code>curl -fsSL https://github.com/<wbr>SASUKE40/cody/<wbr>releases/latest/<wbr>download/install.sh | sh</code></div>
+          <div class="tabs" role="group" aria-label="Your system">
+            <button aria-pressed="true" aria-controls="unix">macOS and Linux</button>
+            <button aria-pressed="false" aria-controls="windows" data-system="Win">Windows</button>
+          </div>
+          <div class="command" id="unix"><code>curl -fsSL https://github.com/<wbr>SASUKE40/cody/<wbr>releases/latest/<wbr>download/install.sh | sh</code></div>
+          <div id="windows">
+            <ul class="downloads" aria-label="Cody for Windows">
+              <li><a href="https://github.com/SASUKE40/cody/releases/latest/download/cody-windows-x86_64.exe"><b>Windows</b><span>x64, command line</span><svg aria-hidden="true"><use href="#download"/></svg></a></li>
+            </ul>
+            <p class="wide">Rename the file to <code>cody.exe</code> and move it to a folder on your PATH.</p>
+          </div>
+          <ol class="next">
+            <li>Open a terminal in your project and run <code>cody</code>.</li>
+            <li>Type <code>/login</code> to use a ChatGPT, Claude, Gemini or Copilot plan, or <a href="https://github.com/SASUKE40/cody/blob/main/docs/reference.md#providers-and-keys">set an API key</a>.</li>
+            <li>Enter a task. Cody shows you each Python call and asks before it runs.</li>
+          </ol>
         </div>
       </div>
       <span role="status" id="status"></span>
@@ -102,6 +135,7 @@ result = subprocess.<i>run</i>(cmd, check=True)</pre>
       <div class="instructions">
         <div>
           <h2>Desktop</h2>
+          <p>The same agent in a native window, with your project’s chats beside it. It runs Python without asking, so open a project you can restore.</p>
         </div>
         <div>
           <ul class="downloads" aria-label="Cody Desktop downloads">
@@ -115,5 +149,14 @@ result = subprocess.<i>run</i>(cmd, check=True)</pre>
       </div>
     </section>
   </main>
+  <footer>
+    <nav class="wrap" aria-label="More">
+      <a href="https://github.com/SASUKE40/cody/blob/main/docs/reference.md">Reference</a>
+      <a href="https://github.com/SASUKE40/cody/blob/main/docs/rust.md">Rust library</a>
+      <a href="https://github.com/SASUKE40/cody/releases">Releases</a>
+      <a href="https://github.com/SASUKE40/cody/issues">Issues</a>
+      <a href="https://github.com/SASUKE40/cody/blob/main/LICENSE">License</a>
+    </nav>
+  </footer>
 </body>
 </html>

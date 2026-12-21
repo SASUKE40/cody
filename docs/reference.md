@@ -93,19 +93,23 @@ Cody sets effort for Anthropic and selected Gemini and OpenAI models, including 
 
 ## Terminal
 
-Run `cody` to open a full-screen chat, or start with `cody --tui "review this change"`. Follow-ups share the conversation and Python interpreter. Cody asks before running each Python call. Replies render Markdown headings, lists, code blocks, `code` and **bold**.
+Run `cody` to open a full-screen chat, or start with `cody --tui "review this change"`. Follow-ups share the conversation and Python interpreter. Cody asks before running each Python call. Replies render Markdown headings, lists, code blocks, `code` and **bold**. Long code and output fold to a few lines once they have run. Code waiting for your review always shows in full.
 
 | Key | Action |
 | --- | --- |
 | Enter | Send a message or steer a running task |
 | Alt+Enter | Insert a newline |
-| ↑ / ↓ | Recall prompts |
+| ↑ / ↓ | Move between lines of the draft, then recall prompts |
+| Ctrl+A / Ctrl+E | Go to the start or end of the line |
+| Alt+← / Alt+→ | Move by word |
+| Ctrl+W / Ctrl+K | Delete the word before the cursor or the rest of the line |
+| Ctrl+O | Show or fold long code and output |
 | PgUp / PgDn | Scroll through replies and code |
 | Ctrl+Y / Ctrl+N | Run once or deny |
 | Esc | Cancel at the next action or clear the draft |
 | Ctrl+C | Cancel while working or quit when idle |
 
-Type `/` to list the commands. The arrows choose one, and Enter or Tab accepts it. `/model` then lists the providers, with the ones that have a key or a sign-in first, and after a provider its models, newest first. `/model ollama/qwen3` typed in full starts fresh on that model. `/new` resets the conversation and Python. `/help` shows the commands and keys. Use `/quit` to leave. To resume a saved TUI session, use `cody --tui --continue` and send your next message.
+Type `/` to list the commands. The arrows choose one, and Enter or Tab accepts it. `/model` then lists the providers, with the ones that have a key or a sign-in first, and after a provider its models, newest first. `/model ollama/qwen3` typed in full starts fresh on that model. `/new` resets the conversation and Python. After an error or a cancel, your next message continues the conversation with a fresh Python interpreter. `/help` shows the commands and keys. Use `/quit` to leave. To resume a saved TUI session, use `cody --tui --continue` and send your next message.
 
 Attach images with `/image path`, or drop or paste image files into the terminal. `cody --image shot.png "what is wrong here"` does the same for one run. Cody accepts PNG, JPEG, GIF and WebP up to 5 MB each. Images need an API provider. Accounts do not take them.
 
@@ -122,7 +126,7 @@ cody --resume
 cody --session 0a13 "Show the diff"
 ```
 
-- During a run, type an instruction to steer the next action. Cody skips pending calls from the superseded reply. `/cancel` stops the run, and `/exit` closes the prompt. Input takes effect between actions. It cannot interrupt an HTTP request or a shell command in progress.
+- During a run, type an instruction to steer the next action. Cody skips pending calls from the superseded reply. `/cancel` stops the run, and `/exit` closes the prompt. Input takes effect between actions. It cannot interrupt an HTTP request or a shell command in progress. Ctrl+C in a one-shot run or the line prompt does: Cody exits, and the running Python call stops with the subprocesses it started.
 - Interactive terminals stream by default. For a single task, use `--stream` to see text on stderr while keeping the accepted answer on stdout. Streamed text is provisional until the run finishes. Tool arguments must arrive in full before execution.
 - `--continue` loads the newest checkpoint, `--resume` opens a numbered list, and `--session` accepts an ID or unique prefix. The ID appears on stderr and in `summary.json`. Use the same working directory and state directory. A second chat in the same folder works alongside the first. A second one-shot run waits its turn: it stops with an error while another Cody is using the state directory.
 - Resuming restores messages and model selection. Python starts fresh. Cody never replays the saved commands. If a batch was interrupted, inspect the files for partial changes. Checkpoints do not snapshot or roll back files.
@@ -150,7 +154,7 @@ cody --provider anthropic --budget 2 "Explain the test failures"
 
 - `--budget` uses built-in prices for selected Anthropic models and `gemini-4-neon`. For Neon via Gemini or a custom gateway, Cody estimates [Google standard rates](https://ai.google.dev/gemini-api/docs/pricing#gemini-4-neon) of $3 per million input tokens, $0.15 per million cached tokens and $15 per million output tokens. Gateway charges may differ.
 - `--token-budget` works across providers and counts input, output and cache tokens. Both budgets check reported usage after each reply, before executing more tools. The last request may exceed the threshold. Missing usage or a reached limit exits with code 3. Use `--max-tokens` to limit a single response.
-- `--context-tokens` defaults to 64,000 estimated history tokens (three serialized bytes per token). Cody keeps the original task, recent call/result pairs, and excerpts of older work, errors and edits. The model can also shorten `context.json` itself. This heuristic excludes system instructions and cannot guarantee a fit for every model.
+- `--context-tokens` defaults to 64,000 estimated history tokens (three serialized bytes per token). Cody keeps the original task, your current request with any steering since, recent call/result pairs, and excerpts of older work, errors and edits. The model can also shorten `context.json` itself. This heuristic excludes system instructions and cannot guarantee a fit for every model.
 - For successful calls, Cody previews the start and end of outputs above 4,096 characters and folds repeated blocks of at least 512 bytes. The preview points to the original result in `context_path`. Errors bypass this filter. The existing 50,000-character log limit and automatic compaction still apply.
 - On context overflow, Cody retries once if it can shorten the history. Malformed arguments and incomplete responses get one retry without executing partial calls. Usage limits disable retries of malformed replies with unknown charges. Three consecutive output truncations stop the run.
 

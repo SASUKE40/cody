@@ -1249,3 +1249,96 @@ else: print(data)
         assert!(trace.contains("42") && !trace.contains("secret"));
     }
 }
+
+#[test]
+fn output_between_calls_never_replaces_a_result() {
+    // The thread prints all along, so some of it lands while no call is running.
+    let noise = r#"
+import os, threading, time
+def chatter():
+    for _ in range(3000):
+        try:
+            print("background")
+            os.write(1, b"raw\n")
+        except OSError:
+            pass  # macOS closes a descriptor for a moment while dup2 replaces it.
+        time.sleep(0.001)
+threading.Thread(target=chatter, daemon=True).start()
+print("result-1")
+"#;
+    let call = |n: usize| tool_use(&format!("t{n}"), &format!("time.sleep(0.05)\nprint('result-{n}')"));
+    let (addr, seen) = serve(vec![tool_use("t1", noise), call(2), call(3), call(4), final_reply()]);
+    let out = agent(&tempdir(), &addr).arg("task").output().unwrap();
+    assert!(out.status.success());
+    let requests = seen.lock().unwrap();
+    for n in 1..5 {
+        let result = tool_result_text(&requests[n].1);
+        assert!(result.contains(&format!("result-{n}")), "call {n}: {result}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fork_that_exits_does_not_answer_for_the_worker() {
+    let fork = "import os, sys\nif os.fork() == 0:\n    sys.exit()\nos.wait()\nprint('parent')";
+    let (addr, seen) = serve(vec![tool_use("t1", fork), tool_use("t2", "print('second')"), final_reply()]);
+    assert!(agent(&tempdir(), &addr).arg("task").output().unwrap().status.success());
+    let requests = seen.lock().unwrap();
+    assert!(tool_result_text(&requests[1].1).contains("parent"));
+    assert!(tool_result_text(&requests[2].1).contains("second"));
+}
+
+#[cfg(unix)]
+#[test]
+fn running_code_stops_when_cody_is_killed() {
+    use std::{process::Stdio, thread::sleep, time::Duration};
+    for signal in ["-TERM", "-KILL"] {
+        // Python and a subprocess of its own, both still busy when Cody goes.
+        let code = "import os, subprocess\np = subprocess.Popen(['sleep', '60'])\nopen('tmp', 'w').write(f'{os.getpid()} {p.pid}')\nos.rename('tmp', 'pids')\nwhile True: pass";
+        let (addr, _) = serve(vec![tool_use("t1", code)]);
+        let dir = tempdir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut child =
+            agent(".cody", &addr).current_dir(&dir).arg("task").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let wait = |done: &dyn Fn() -> bool| (0..200).any(|_| done() || { sleep(Duration::from_millis(50)); false });
+        let file = format!("{dir}/pids");
+        assert!(wait(&|| std::path::Path::new(&file).exists()), "the call never started");
+        assert!(Command::new("kill").args([signal, &child.id().to_string()]).status().unwrap().success());
+        assert!(!child.wait().unwrap().success());
+        let pids = std::fs::read_to_string(&file).unwrap();
+        let kill = |signal: &str, pid: &str| Command::new("kill").args([signal, pid]).stderr(Stdio::null()).status().unwrap().success();
+        let stopped = wait(&|| pids.split(' ').all(|pid| !kill("-0", pid)));
+        if !stopped {
+            pids.split(' ').for_each(|pid| _ = kill("-KILL", pid));
+        }
+        assert!(stopped, "Python or its subprocess outlived Cody after {signal}");
+    }
+}
+
+#[test]
+fn compaction_keeps_the_current_request_whole() {
+    use std::process::Stdio;
+    let request = format!("second {} KEEP THE API {}", "a".repeat(600), "b".repeat(600));
+    let big = |id: &str| tool_use(id, "print('x' * 10000)");
+    let failed = json!({"mock_status":400,"error":{"message":"bad request"}});
+    let (addr, seen) = serve(vec![final_reply(), big("a"), big("b"), big("c"), failed, big("d"), big("e"), final_reply()]);
+    let state = tempdir();
+    let run = |args: &[&str], input: &str| {
+        let mut child =
+            agent(&state, &addr).args(["--context-tokens", "2000"]).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        write!(child.stdin.take().unwrap(), "{input}").unwrap();
+        child.wait().unwrap()
+    };
+    assert!(!run(&["--interactive"], &format!("first task\n{request}\n")).success());
+    // The error left the request unanswered, so it is still current after a restart.
+    assert!(run(&["--continue", "try again"], "").success());
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 8);
+    for (i, (_, body)) in requests.iter().enumerate().skip(1) {
+        let history = body["messages"].to_string();
+        assert_eq!(history.matches(&request).count(), 1, "request {i}: {history}");
+        assert_eq!(history.matches("first task").count(), 1, "request {i}");
+        assert_eq!(history.matches("try again").count(), usize::from(i > 4), "request {i}");
+    }
+    assert!(requests[7].1["messages"].to_string().contains("Earlier work (excerpts)"));
+}

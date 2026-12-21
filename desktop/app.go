@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -46,10 +47,15 @@ type entry struct {
 	// done is false while a reply is still written.
 	done     *ui.Signal[bool]
 	pictures []*ui.Bitmap
+	// first is the reply that carries Cody's mark: the first after the user's message.
+	first bool
 	// A Python call's result, its state and whether its panel is open.
 	output *ui.Signal[string]
 	state  *ui.Signal[int]
 	open   *ui.Signal[bool]
+	// When a call started and how long it took. A saved call has neither.
+	began time.Time
+	took  *ui.Signal[string]
 }
 
 // An attached item goes with the next message: an image with its bytes, or
@@ -106,6 +112,9 @@ type app struct {
 	update   *ui.Signal[string]
 	// busy while a task runs, stopping once Stop was pressed.
 	busy, stopping *ui.Signal[bool]
+	// How long the task has run, and what ends its clock.
+	elapsed *ui.Signal[string]
+	unclock func()
 
 	// The reply and the Python call the engine is writing now.
 	reply, call *entry
@@ -136,6 +145,7 @@ func newApp(d *Desktop) *app {
 		update:    ui.NewSignal(""),
 		busy:      ui.NewSignal(false),
 		stopping:  ui.NewSignal(false),
+		elapsed:   ui.NewSignal(""),
 		notes:     map[int]steered{},
 		answers:   map[int]bool{},
 	}
@@ -234,8 +244,23 @@ func (a *app) toggleSide() {
 func (a *app) add(e *entry) *entry {
 	a.next++
 	e.id = a.next
-	a.entries.Update(func(list []*entry) []*entry { return append(slices.Clone(list), e) })
+	a.entries.Update(func(list []*entry) []*entry { return lead(append(slices.Clone(list), e)) })
 	return e
+}
+
+// lead gives Cody's mark to the first reply after each of the user's messages.
+func lead(list []*entry) []*entry {
+	replied := false
+	for _, e := range list {
+		switch e.kind {
+		case asked:
+			replied = false
+		case answered:
+			e.first = !replied
+			replied = true
+		}
+	}
+	return list
 }
 
 func (a *app) remove(e *entry) {
@@ -300,7 +325,40 @@ var hidden = regexp.MustCompile(`[\x{0000}-\x{0008}\x{000b}-\x{001f}\x{007f}-\x{
 
 func newCall(source string, open bool, state int) *entry {
 	shown := hidden.ReplaceAllStringFunc(source, func(c string) string { return fmt.Sprintf("\\u%04x", []rune(c)[0]) })
-	return &entry{kind: python, text: ui.NewSignal(shown), output: ui.NewSignal(""), state: ui.NewSignal(state), open: ui.NewSignal(open)}
+	return &entry{kind: python, text: ui.NewSignal(shown), output: ui.NewSignal(""), state: ui.NewSignal(state), open: ui.NewSignal(open), took: ui.NewSignal("")}
+}
+
+// about says in one line what a Python program does: its first comment, or
+// else its first line that does more than import.
+func about(source string) string {
+	first := ""
+	for line := range strings.Lines(source) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#!") {
+			continue
+		}
+		if note := strings.TrimSpace(strings.TrimLeft(line, "#")); note != line && note != "" {
+			return note
+		}
+		if first == "" && line != "" && !strings.HasPrefix(line, "import ") && !strings.HasPrefix(line, "from ") {
+			first = line
+		}
+	}
+	return first
+}
+
+// lasted gives a time in few characters: 0.4s, 12s, 1m 05s, 2h 10m.
+func lasted(d time.Duration) string {
+	switch s := int(d.Seconds()); {
+	case d < 10*time.Second && d%time.Second != 0:
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	case s < 60:
+		return fmt.Sprintf("%ds", s)
+	case s < 3600:
+		return fmt.Sprintf("%dm %02ds", s/60, s%60)
+	default:
+		return fmt.Sprintf("%dh %02dm", s/3600, s/60%60)
+	}
 }
 
 func (e *entry) result(text string, bad bool) {
@@ -308,6 +366,9 @@ func (e *entry) result(text string, bad bool) {
 		return
 	}
 	e.output.Set(text)
+	if !e.began.IsZero() {
+		e.took.Set(lasted(time.Since(e.began)))
+	}
 	e.state.Set(finished)
 	if bad {
 		e.state.Set(failed)
@@ -485,7 +546,7 @@ func history(messages string) []*entry {
 			}
 		}
 	}
-	return rows
+	return lead(rows)
 }
 
 func (a *app) openChat(item Session) {
@@ -522,6 +583,22 @@ func (a *app) openChat(item Session) {
 func (a *app) running(on bool) {
 	a.busy.Set(on)
 	a.stopping.Set(false)
+	if a.unclock != nil {
+		a.unclock()
+		a.unclock = nil
+	}
+	a.elapsed.Set("")
+	if on && a.c != nil {
+		a.clock(a.c.Now())
+	}
+}
+
+// clock shows how long the task has run, once a second.
+func (a *app) clock(began time.Time) {
+	a.unclock = a.c.After(time.Second, func() {
+		a.elapsed.Set(lasted(a.c.Now().Sub(began).Truncate(time.Second)))
+		a.clock(began)
+	})
 }
 
 func (a *app) stop() {
@@ -688,7 +765,9 @@ func (a *app) event(line string) {
 		// Desktop runs every Python call without asking. The engine still
 		// asks, because that is how it tells the window the code and its output.
 		a.close()
-		a.call = a.add(newCall(p.Code, false, runningCode))
+		call := newCall(p.Code, false, runningCode)
+		call.began = time.Now()
+		a.call = a.add(call)
 		a.status.Set("Running Python…")
 		a.bottom()
 		var err error

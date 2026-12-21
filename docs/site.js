@@ -1,11 +1,6 @@
 const root = document.documentElement;
 const theme = document.querySelector(".theme");
-let dark = matchMedia("(prefers-color-scheme: dark)").matches;
-try {
-  const saved = localStorage.getItem("cody-theme");
-  if (saved) dark = saved === "dark";
-} catch { /* Storage may be disabled. */ }
-
+// The page's head chose `dark` before the first paint.
 function showTheme() {
   root.classList.toggle("dark", dark);
   theme.setAttribute("aria-pressed", String(dark));
@@ -20,6 +15,15 @@ theme.addEventListener("click", () => {
   } catch { /* Keep the in-page setting. */ }
 });
 
+// Follow the system until the visitor chooses a theme.
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (event) => {
+  try {
+    if (localStorage.getItem("cody-theme")) return;
+  } catch { /* Nothing was saved. */ }
+  dark = event.matches;
+  showTheme();
+});
+
 for (const group of document.querySelectorAll('[role="group"]')) {
   const buttons = group.querySelectorAll("button");
   function select(current) {
@@ -29,7 +33,7 @@ for (const group of document.querySelectorAll('[role="group"]')) {
       button.setAttribute("aria-pressed", String(button === current));
     }
   }
-  select(buttons[0]);
+  select([...buttons].find((b) => b.dataset.system && navigator.platform.startsWith(b.dataset.system)) ?? buttons[0]);
   for (const button of buttons) button.addEventListener("click", () => select(button));
 }
 root.classList.add("ready");

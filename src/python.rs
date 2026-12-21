@@ -122,7 +122,16 @@ impl Python {
                     output: v["output"].as_str().unwrap_or_default().to_string(),
                     is_error: !v["ok"].as_bool().unwrap_or(false),
                 },
-                Err(e) => Outcome { output: format!("bad response from Python worker: {e}: {line}"), is_error: true },
+                // Replies carry no ID, so a stray line would shift every later result.
+                Err(e) => {
+                    self.kill();
+                    Outcome {
+                        output: format!(
+                            "bad response from Python worker: {e}: {line}\nPython will be restarted on the next call (state lost)."
+                        ),
+                        is_error: true,
+                    }
+                }
             },
             Err(RecvTimeoutError::Timeout) => {
                 self.kill();

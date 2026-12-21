@@ -1,11 +1,14 @@
 use super::App;
 use crossterm::{
-    cursor::{Hide, MoveTo, Show},
+    cursor::{Hide, MoveTo, RestorePosition, SavePosition, Show},
     queue,
     style::{Attribute, Color, Colored, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor},
-    terminal::{self, Clear, ClearType},
+    terminal::{self, BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate},
 };
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    time::Duration,
+};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const BLUE: Color = Color::AnsiValue(75);
@@ -13,6 +16,19 @@ const FAINT: Color = Color::AnsiValue(245);
 const LINE: Color = Color::AnsiValue(240);
 const GOLD: Color = Color::AnsiValue(179);
 const TEXT: Color = Color::Reset;
+
+/// How often the mark of a running task turns.
+pub(super) const TICK: Duration = Duration::from_millis(100);
+const TURNS: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+/// A time in few characters: 8s, 1m 05s, 2h 10m.
+fn lasted(time: Duration) -> String {
+    match time.as_secs() {
+        s @ 0..60 => format!("{s}s"),
+        s @ 60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        s => format!("{}h {:02}m", s / 3600, s / 60 % 60),
+    }
+}
 
 // Never allow terminal commands or directional overrides from a project, model
 // or tool. Preserve actual newlines in code reviews and show invisible controls.
@@ -262,6 +278,34 @@ fn markdown(text: &str, width: usize) -> Vec<Vec<Span>> {
     lines
 }
 
+// Leave out the middle of long code or output. One line is never left out: the
+// note that says so takes a line as well.
+fn fold(mut lines: Vec<Vec<Span>>, head: usize, tail: usize) -> Vec<Vec<Span>> {
+    let hidden = lines.len().saturating_sub(head + tail);
+    if hidden > 1 {
+        lines.splice(head..head + hidden, [vec![(FAINT, false, format!("… {hidden} more lines    Ctrl+O"))]]);
+    }
+    lines
+}
+
+// The end of a path says more than its start.
+fn clip_path(s: &str, width: usize) -> String {
+    let s = clean(s).replace('\n', " ");
+    if s.width() <= width {
+        return s;
+    }
+    let mut used = 0;
+    let end: Vec<char> = s
+        .chars()
+        .rev()
+        .take_while(|c| {
+            used += c.width().unwrap_or(0);
+            used < width
+        })
+        .collect();
+    std::iter::once('…').chain(end.into_iter().rev()).collect()
+}
+
 fn clip(s: &str, width: usize) -> String {
     let mut s = clean(s).replace('\n', " ");
     if s.width() > width {
@@ -279,13 +323,70 @@ fn clip(s: &str, width: usize) -> String {
 }
 
 impl App {
+    /// What Cody is doing now, and for how long.
+    fn activity(&self) -> String {
+        if !self.busy || self.pending.is_some() {
+            return self.status.clone();
+        }
+        let time = self.since.elapsed();
+        let mark = TURNS[(time.as_millis() / TICK.as_millis()) as usize % TURNS.len()];
+        format!("{mark} {} {}", self.status, lasted(time))
+    }
+
+    /// Redraw only the line that says so, so that a running task never makes the screen flicker.
+    pub(super) fn tick(&self) -> io::Result<()> {
+        let (cols, rows) = terminal::size()?;
+        let (cols, rows) = (cols as usize, rows as usize);
+        if cols < 24 || rows < 10 {
+            return Ok(());
+        }
+        let width = (cols - 4).min(104);
+        let mut out = Vec::new();
+        queue!(out, BeginSynchronizedUpdate, SavePosition, MoveTo(0, (rows - 3) as u16), Clear(ClearType::CurrentLine))?;
+        self.state(&mut out, (cols - width) / 2, rows - 3, width)?;
+        queue!(out, RestorePosition, EndSynchronizedUpdate)?;
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(&out)?;
+        stdout.flush()
+    }
+
+    /// The folder, what Cody is doing and the keys for it.
+    fn state(&self, out: &mut Vec<u8>, left: usize, y: usize, width: usize) -> io::Result<()> {
+        let end = left + width;
+        let hint = if !self.menu().is_empty() {
+            "↑ ↓  Choose    Enter  Accept"
+        } else if self.scroll > 0 {
+            "PgDn  ↓"
+        } else if self.pending.is_some() && self.more {
+            "PgUp  Code above    Esc  Cancel"
+        } else if self.busy {
+            "Esc  Cancel"
+        } else {
+            "/  Commands"
+        };
+        let attached = match self.images.len() {
+            0 => String::new(),
+            1 => "1 image attached".into(),
+            n => format!("{n} images attached"),
+        };
+        let between = if attached.is_empty() || self.status.is_empty() { "" } else { "  ·  " };
+        let status = clip(&format!("{attached}{between}{}", self.activity()), width / 2);
+        let gap = if status.is_empty() { 0 } else { 4 };
+        let hint = if status.width() + gap + hint.width() > width * 2 / 3 { "" } else { hint };
+        let right = status.width() + if hint.is_empty() { 0 } else { gap + hint.width() };
+        put(out, left, y, FAINT, &clip_path(&self.folder, width.saturating_sub(right + 2)))?;
+        put(out, end - right, y, if self.busy { BLUE } else { FAINT }, &status)?;
+        put(out, end - hint.width(), y, FAINT, hint)
+    }
+
     pub(super) fn draw(&mut self) -> io::Result<()> {
         let (cols, rows) = terminal::size()?;
         let (cols, rows) = (cols as usize, rows as usize);
         let mut out = Vec::new();
-        queue!(out, Hide, Clear(ClearType::All))?;
+        queue!(out, BeginSynchronizedUpdate, Hide, Clear(ClearType::All))?;
         if cols < 24 || rows < 10 {
             put(&mut out, 0, 0, BLUE, &clip("Resize for Cody", cols.saturating_sub(1)))?;
+            queue!(out, EndSynchronizedUpdate)?;
             return io::stdout().write_all(&out);
         }
         let width = (cols - 4).min(104);
@@ -344,7 +445,7 @@ impl App {
             // Without color there is no band, so a mark starts the user's words.
             let plain = Colored::ansi_color_disabled_memoized();
             let mut lines: Vec<(Option<Color>, Vec<Span>)> = Vec::new();
-            for (role, text) in self.messages.iter().rev() {
+            for (i, (role, text)) in self.messages.iter().rev().enumerate() {
                 let text = clean(text);
                 lines.push((None, Vec::new()));
                 if *role == "You" {
@@ -368,6 +469,15 @@ impl App {
                         "Cody" => markdown(&text, width - 2),
                         "Python" | "Result" => wrap(&text, width - 2).into_iter().map(|s| vec![(color, false, s)]).collect(),
                         _ => prose(&text, color, width - 2),
+                    };
+                    // Code under review always shows in full.
+                    let review = reviewing && i == 0;
+                    self.more = review && body.len() > visible;
+                    let body = match *role {
+                        "Python" if !review && !self.unfolded => fold(body, 8, 0),
+                        // The end of an output has the outcome.
+                        "Result" | "Error" if !self.unfolded => fold(body, 2, 6),
+                        _ => body,
                     };
                     lines.extend(body.into_iter().rev().map(|mut spans| {
                         spans.insert(0, (TEXT, false, "  ".into()));
@@ -423,29 +533,8 @@ impl App {
         if below > shown {
             put(&mut out, left + 2, bar + height + 2 + shown, FAINT, &format!("({}/{})", pick + 1, menu.len()))?;
         }
-        let hint = if !menu.is_empty() {
-            "↑ ↓  Choose    Enter  Accept"
-        } else if self.scroll > 0 {
-            "PgDn  ↓"
-        } else if self.busy {
-            "Esc  Cancel"
-        } else {
-            "/  Commands"
-        };
-        // Two lines at the bottom. The first has the folder, what Cody is doing and the keys for it.
-        let attached = match self.images.len() {
-            0 => String::new(),
-            1 => "1 image attached".into(),
-            n => format!("{n} images attached"),
-        };
-        let between = if attached.is_empty() || self.status.is_empty() { "" } else { "  ·  " };
-        let status = clip(&format!("{attached}{between}{}", self.status), width / 2);
-        let gap = if status.is_empty() { 0 } else { 4 };
-        let hint = if status.width() + gap + hint.width() > width * 2 / 3 { "" } else { hint };
-        let right = status.width() + if hint.is_empty() { 0 } else { gap + hint.width() };
-        put(&mut out, left, rows - 3, FAINT, &clip(&self.folder, width.saturating_sub(right + 2)))?;
-        put(&mut out, end - right, rows - 3, if self.busy { BLUE } else { FAINT }, &status)?;
-        put(&mut out, end - hint.width(), rows - 3, FAINT, hint)?;
+        // Two lines at the bottom. The first says where Cody works and what it is doing.
+        self.state(&mut out, left, rows - 3, width)?;
         // The second has what the chat has sent and received, its cost when the model
         // has a price, how full the context is before Cody shortens it, and the model.
         let model = clip(&self.model, width / 2);
@@ -459,6 +548,7 @@ impl App {
         if !reviewing {
             queue!(out, MoveTo((left + 2 + cx) as u16, (bar + 1 + cy - offset) as u16), Show)?;
         }
+        queue!(out, EndSynchronizedUpdate)?;
         let mut stdout = io::stdout().lock();
         stdout.write_all(&out)?;
         stdout.flush()
@@ -476,6 +566,18 @@ mod tests {
         let shown = clean("x\x1b[2J\r\u{202e}y\nz");
         assert!(!shown.contains(['\x1b', '\r', '\u{202e}']));
         assert!(shown.ends_with("y\nz"));
+    }
+
+    #[test]
+    fn long_output_folds_and_paths_keep_their_end() {
+        let lines = |n: usize| (0..n).map(|i| vec![(TEXT, false, i.to_string())]).collect::<Vec<_>>();
+        let text = |lines: Vec<Vec<Span>>| lines.into_iter().map(|l| l[0].2.clone()).collect::<Vec<_>>();
+        assert_eq!(text(fold(lines(9), 2, 6)).len(), 9);
+        assert_eq!(text(fold(lines(60), 2, 1)), ["0", "1", "… 57 more lines    Ctrl+O", "59"]);
+        assert_eq!(text(fold(lines(10), 8, 0)).last().unwrap(), "… 2 more lines    Ctrl+O");
+        assert_eq!(clip_path("~/code/shop", 20), "~/code/shop");
+        assert_eq!(clip_path("~/code/店/shop", 8), "…店/shop");
+        assert_eq!([8, 65, 7805].map(|s| lasted(Duration::from_secs(s))), ["8s", "1m 05s", "2h 10m"]);
     }
 
     #[test]
