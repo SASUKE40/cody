@@ -97,8 +97,9 @@ func (d *Desktop) Sessions() ([]Session, error) {
 	return list, err
 }
 
-// Notes the CLI writes between the user's messages: accounting, context files and restarts.
-var noteLine = regexp.MustCompile(`^(\[turn \d+ \| context [\d,]+ tokens \| tokens so far:|\[context (replaced from|file rejected|file unreadable)|Session resumed with a fresh Python interpreter\. Files persist,)`)
+// Notes the CLI writes between the user's messages: accounting, context files, restarts,
+// retries and the summary of older work.
+var noteLine = regexp.MustCompile(`^(\[turn \d+ \| context [\d,]+ tokens \| tokens so far:|\[context (replaced from|file rejected|file unreadable)|Session resumed with a fresh Python interpreter\. Files persist,|An interrupted tool batch may have changed files\. Inspect|Your last reply hit the output token limit and was cut off;|The last response was malformed or incomplete\. No calls ran\.|Files reported edited: .*\nEarlier work \(excerpts\):\n)`)
 
 // A chat's search text is cut here, so one long chat cannot fill the page's memory.
 const most = 256 << 10

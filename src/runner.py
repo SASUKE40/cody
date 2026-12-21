@@ -2,10 +2,14 @@
 # Protocol: one JSON object per line on the original stdin ({"code": str}),
 # one JSON object per line on the original stdout ({"output": str, "ok": bool}).
 # While user code runs, fds 1 and 2 point at a temp file (so subprocess output
-# is captured too) and fd 0 points at /dev/null.
+# is captured too) and fd 0 points at /dev/null. Between calls fd 1 joins stderr:
+# a thread left running may print then, and only replies belong on the protocol pipe.
+import _thread
 import ast
 import json
 import os
+import queue
+import signal
 import sys
 import tempfile
 import traceback
@@ -14,6 +18,28 @@ proto_in = os.fdopen(os.dup(0), "r", encoding="utf-8")
 proto_out = os.fdopen(os.dup(1), "w", encoding="utf-8")
 devnull = os.open(os.devnull, os.O_RDONLY)
 os.dup2(devnull, 0)
+os.dup2(2, 1)
+worker = os.getpid()
+requests = queue.SimpleQueue()
+
+
+# Cody holds the other end of stdin. It closes however Cody ends, even by SIGKILL,
+# so stop the call in progress and its subprocesses then.
+def listen():
+    for line in proto_in:
+        requests.put(line)
+    if os.name == "nt":
+        import subprocess
+
+        taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+        try:
+            subprocess.run([taskkill, "/F", "/T", "/PID", str(worker)], capture_output=True, creationflags=0x08000000)
+        finally:
+            os._exit(1)
+    os.killpg(0, signal.SIGKILL)
+
+
+_thread.start_new_thread(listen, ())
 
 ns = {"__name__": "__main__", "context_path": os.environ.get("CODY_CONTEXT", "")}
 
@@ -30,8 +56,8 @@ def run(code):
             print(repr(value))
 
 
-for line in proto_in:
-    req = json.loads(line)
+while True:
+    req = json.loads(requests.get())
     ok = True
     with tempfile.TemporaryFile(mode="w+b") as out:
         saved = os.dup(1), os.dup(2)
@@ -61,6 +87,8 @@ for line in proto_in:
             os.dup2(saved[1], 2)
             os.close(saved[0])
             os.close(saved[1])
+        if os.getpid() != worker:
+            os._exit(0)  # A fork of the user's code ended here. Only the worker replies.
         out.seek(0)
         output = out.read().decode("utf-8", "replace")
     proto_out.write(json.dumps({"output": output, "ok": ok}) + "\n")

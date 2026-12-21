@@ -44,6 +44,7 @@ func sample(a *app) {
 	})
 	a.prefs.listed[Settings{Provider: "anthropic"}] = []Model{{"claude-fable-5-2", &created}, {"claude-opus-5-5", nil}}
 	a.settings.Set(Settings{Provider: "anthropic", Model: "claude-opus-5-5"})
+	a.project.Set(Workspace{"shop", "/code/shop"})
 	now := time.Now().UnixMilli()
 	a.sessions.Set([]Session{
 		{ID: "11111111-1111-4111-8111-111111111111", Task: "Fix the flaky upload test", Provider: "anthropic", Model: "claude-opus-5-5", Updated: now},
@@ -63,7 +64,7 @@ func window(t *testing.T) (*app, *ui.Tester) {
 
 func TestWindow(t *testing.T) {
 	a, tt := window(t)
-	for _, text := range []string{"Cody", "New chat", "What are we building?", "Today", "Earlier", "Fix the flaky upload test"} {
+	for _, text := range []string{"Cody", "New chat", "What are we building?", "Today", "Previous 7 days", "shop", "Fix the flaky upload test"} {
 		if !tt.HasText(text) {
 			t.Errorf("the window does not show %q: %q", text, tt.Texts())
 		}
@@ -389,5 +390,90 @@ func TestRemembersModel(t *testing.T) {
 	a.save()
 	if data, _ = os.ReadFile(file); strings.Contains(string(data), "secret") {
 		t.Fatalf("saved a key: %s", data)
+	}
+}
+
+// A call says what it does, and the notes the engine writes for the model stay out of the chat.
+func TestSaysWhatHappened(t *testing.T) {
+	for source, want := range map[string]string{
+		"import os\nfrom a import b\n\n# Count the files\nprint(1)": "Count the files",
+		"#!/usr/bin/env python\nimport os\nprint(os.listdir())":     "print(os.listdir())",
+		"import os": "", "": "",
+	} {
+		if got := about(source); got != want {
+			t.Errorf("about(%q) = %q, not %q", source, got, want)
+		}
+	}
+	for d, want := range map[time.Duration]string{
+		410 * time.Millisecond: "0.4s", 3 * time.Second: "3s", 12400 * time.Millisecond: "12s", 65 * time.Second: "1m 05s", 130 * time.Minute: "2h 10m",
+	} {
+		if got := lasted(d); got != want {
+			t.Errorf("lasted(%v) = %q, not %q", d, got, want)
+		}
+	}
+	now := time.Date(2026, 3, 9, 8, 0, 0, 0, time.Local)
+	for at, want := range map[time.Time]string{
+		now: "Today", now.Add(-9 * time.Hour): "Yesterday", now.AddDate(0, 0, -7): "Previous 7 days", now.AddDate(0, 0, -8): "Earlier",
+	} {
+		if got := day(at, now); got != want {
+			t.Errorf("day(%v) = %q, not %q", at, got, want)
+		}
+	}
+	rows := history(`[
+		{"role":"user","content":[{"type":"text","text":"Fix it"},{"type":"text","text":"Files reported edited: a.py\nEarlier work (excerpts):\nx\nRecent errors:\n"}]},
+		{"role":"assistant","content":"One"},
+		{"role":"user","content":[{"type":"text","text":"An interrupted tool batch may have changed files. Inspect results before continuing."},
+			{"type":"text","text":"Your last reply hit the output token limit and was cut off; no tool call was run."}]},
+		{"role":"assistant","content":"Two"},
+		{"role":"user","content":"Next"},
+		{"role":"assistant","content":"Three"}
+	]`)
+	var shown []string
+	for _, e := range rows {
+		text := e.text.Peek()
+		if e.first {
+			text += "*"
+		}
+		shown = append(shown, text)
+	}
+	if got := strings.Join(shown, "|"); got != "Fix it|One*|Two|Next|Three*" {
+		t.Errorf("the chat shows %q", got)
+	}
+}
+
+func TestClock(t *testing.T) {
+	a, tt := window(t)
+	a.add(message("Fix it", nil))
+	a.status.Set("Thinking…")
+	a.running(true)
+	tt.Frame()
+	for range 3 {
+		tt.Advance(time.Second)
+	}
+	if !tt.HasExactText("3s") {
+		t.Errorf("the clock does not show: %q", tt.Texts())
+	}
+	a.running(false)
+	tt.Advance(2 * time.Second)
+	if a.elapsed.Peek() != "" {
+		t.Errorf("the clock runs on: %q", a.elapsed.Peek())
+	}
+}
+
+// At the window's smallest size, long names give way before the send button does.
+func TestNarrowWindow(t *testing.T) {
+	a := newApp(&Desktop{})
+	a.inline = true
+	tt := ui.NewTester(a.view, 720, 520)
+	defer tt.Close()
+	sample(a)
+	a.project.Set(Workspace{"a-very-long-project-folder-name-that-goes-on", "/x"})
+	a.settings.Set(Settings{Provider: "gemini-cli", Model: "a-model-with-quite-a-long-name-preview-2026"})
+	tt.Frame()
+	shot(t, tt, "narrow")
+	field, ok1 := tt.Find("Message Cody")
+	send, ok2 := tt.Find("Send")
+	if !ok1 || !ok2 || send.X+send.W > field.X+field.W+8 {
+		t.Errorf("the send button %v leaves the message box %v", send, field)
 	}
 }

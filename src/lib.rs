@@ -400,7 +400,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui<'_>) -> Result<RunSummary, String> {
     let threshold = args.context_tokens * 3;
     let mut actions = Vec::new();
     loop {
-        let compacted = context::compact(&mut session.history, &session.task, threshold, false);
+        let compacted = session.compact(threshold, false);
         if compacted {
             append_jsonl(&trajectory, &json!({"type":"auto_compact","turn":turn}));
         }
@@ -449,7 +449,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui<'_>) -> Result<RunSummary, String> {
                 // data, never automatically spend more under a configured budget.
                 let retry_invalid = malformed && args.tokens.is_none() && args.budget.is_none();
                 if recoveries == 0
-                    && ((overflow && context::compact(&mut session.history, &session.task, threshold, true)) || retry_invalid)
+                    && ((overflow && session.compact(threshold, true)) || retry_invalid)
                 {
                     recoveries += 1;
                     if malformed {
@@ -556,6 +556,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui<'_>) -> Result<RunSummary, String> {
             context::note(&mut session.history, &status);
             for note in actions.drain(..) {
                 context::note(&mut session.history, &note);
+                session.current.push(note.clone());
                 atif.push("user", json!({"message":note}));
             }
             context::attach(&mut session.history, std::mem::take(&mut ui.images));
@@ -583,6 +584,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui<'_>) -> Result<RunSummary, String> {
             }
             context::note(&mut session.history, &status);
             context::note(&mut session.history, &next);
+            session.current = vec![next.clone()];
             atif.push("user", json!({"message":next}));
             context::attach(&mut session.history, std::mem::take(&mut ui.images));
             workload = Workload::new(&next);
@@ -630,6 +632,7 @@ fn agent(mut args: Args, ui: &mut ui::Ui<'_>) -> Result<RunSummary, String> {
             Err(()) => cancelled = true,
         }
         let mut notes = std::mem::take(&mut actions);
+        session.current.extend_from_slice(&notes);
         if !notes.is_empty() {
             append_jsonl(&trajectory, &json!({"type":"steered","turn":turn,"notes":notes}));
         }
